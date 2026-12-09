@@ -10,7 +10,7 @@
   },
   "license": "MIT",
   "engines": {
-    "npm": "12.2.2"
+    "npm": "12.2.3"
   },
   "scripts": {
     "postinstall": "install-electron",
