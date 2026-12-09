@@ -38,7 +38,7 @@
   "dependencies": {
     "axios": "^1.6.0",
     "electron-updater": "^6.7.3",
-    "posthog-node": "^5.74.0",
+    "posthog-node": "^6.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zod": "^4.6.7"

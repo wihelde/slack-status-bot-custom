@@ -136,7 +136,6 @@ export function createHostTelemetry(options: Options) {
       host: configuration.host,
       isServer: false,
       persistence: 'memory',
-      disableGeoip: true,
       disableCompression: true,
       enableExceptionAutocapture: false,
       flushAt: 20,
@@ -146,13 +145,17 @@ export function createHostTelemetry(options: Options) {
       requestTimeout: 2000,
       fetchRetryCount: 1,
       fetchRetryDelay: 1000,
-      before_send: event => {
+      beforeSend: event => {
         if (!active || !enabled || !Object.hasOwn(telemetryEvents, event.event)) return null;
         const properties = allowedProperties(event.event as TelemetryEvent, event.properties, true);
         if (!properties) return null;
-        // Rebuild after SDK context enrichment so ambient properties also obey the allowlist.
-        return { event: event.event, distinctId: `${configuration.environment}:${config.installationId}`,
-          properties, disableGeoip: true };
+        // Rebuild after SDK enrichment to discard ambient data and enforce our privacy settings.
+        return {
+          event: event.event,
+          distinctId: `${configuration.environment}:${config.installationId}`,
+          properties: { ...properties, $geoip_disable: true },
+          options: { process_person_profile: false },
+        };
       },
       fetch: async (url, init) => {
         // A retired SDK must never send its old queue, even after collection is re-enabled.
@@ -191,7 +194,6 @@ export function createHostTelemetry(options: Options) {
         event,
         distinctId: `${configuration.environment}:${config.installationId}`,
         properties: safe,
-        disableGeoip: true,
       });
     } catch {
       warn('[Telemetry] Capture unavailable; event was dropped.');
@@ -234,7 +236,6 @@ export function createHostTelemetry(options: Options) {
       os_platform: process.platform,
       os_release: os.release(),
       os_arch: process.arch,
-      $process_person_profile: false,
     };
   }
 

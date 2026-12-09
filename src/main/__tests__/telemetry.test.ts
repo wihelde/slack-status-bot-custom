@@ -46,10 +46,11 @@ it('records startup and daily background activity with persistent, environment-s
   expect(startup).toMatchObject({
     event: 'app_activity',
     distinct_id: `test:${first.getSettings().diagnosticId}`,
+    options: { process_person_profile: false },
     properties: {
       reason: 'startup', environment: 'test', app_version: '2.3.4',
       os_platform: process.platform, os_arch: process.arch,
-      $geoip_disable: true, $process_person_profile: false,
+      $geoip_disable: true,
     },
   });
   expect(first.getSettings().diagnosticId).toMatch(/^[0-9a-f-]{36}$/);
