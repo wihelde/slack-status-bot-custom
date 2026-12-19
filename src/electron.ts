@@ -1,6 +1,6 @@
 import { runConnectionScenario } from './main/connectionScenario';
 import { runDiagnosticScenario } from './main/diagnosticScenario';
-import { app, BrowserWindow, Notification, dialog, ipcMain, Menu, Tray, nativeImage, powerMonitor, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, Notification, dialog, ipcMain, Menu, Tray, nativeImage, powerMonitor, safeStorage, shell, systemPreferences } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { execSync } from 'child_process';
 import fs from 'fs';
@@ -29,6 +29,7 @@ import { createUpdateBridge } from './main/updateBridge';
 import { createWindowLifecycle } from './main/windowLifecycle';
 import { telemetryEvents } from './main/telemetryEvents';
 import { WorkspaceConnections, verifySlackToken } from './main/workspaceConnections';
+import { createMusicPlaybackSubscription } from './main/musicPlaybackNotifications';
 
 const startupStarted = Date.now();
 console.log('[Electron] Starting up...');
@@ -358,6 +359,7 @@ const createDaemonInstance = (slackTokens: string[]): SlackStatusBotDaemon => {
   return createDaemon({
     slackTokens,
     telemetry: telemetry ?? undefined,
+    subscribeMusicPlaybackChanges: process.platform === 'darwin' ? createMusicPlaybackSubscription(systemPreferences) : undefined,
     workspaceConnections: slackTokens.map(token => {
       const connection = activeConnections.find(active => active.token === token);
       return {

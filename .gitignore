@@ -80,3 +80,6 @@ fallow.toml
 # Exception for release DMG files
 !**/dist/*.dmg
 !.github*
+
+#Diagnostics
+diagnostics

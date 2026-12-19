@@ -11,7 +11,7 @@ import { POLL_INTERVALS, CustomStatusConfig, getDefaultStatusConfiguration, getO
 import { DEFAULT_SOURCE_ORDER, SourceName } from './config/sourceCatalog';
 import { AppConfigStore, createAppConfigStore } from './config/appConfigStore';
 import { SourceArbitrationEngine } from './services/sources/sourceArbitrationEngine';
-import { SourceRegistry } from './services/sources/sourceRegistry';
+import { SourceRegistry, type SubscribeMusicPlaybackChanges } from './services/sources/sourceRegistry';
 import { RuntimeOrchestrator } from './services/runtimeOrchestrator';
 import type { AppStatusChangedEvent } from './contracts/ipc';
 import type { WorkspaceStatusSnapshot } from './contracts/appSnapshot';
@@ -23,6 +23,7 @@ export interface DaemonConfig {
   telemetry?: HostTelemetry;
   slackAdapter?: AxiosAdapter;
   sourceCommandRunner?: CommandRunner;
+  subscribeMusicPlaybackChanges?: SubscribeMusicPlaybackChanges;
   configDir?: string;
   configStore?: AppConfigStore;
   onAppStateChanged?: (statusData: AppStatusChangedEvent) => void;
@@ -49,6 +50,7 @@ export class SlackStatusBotDaemon {
   private isPolling: boolean = false; // Prevent concurrent polling cycles
   private pollTimeoutId: NodeJS.Timeout | null = null; // Track polling timeout for cleanup
   private statusOperations: Promise<void> = Promise.resolve();
+  private stopMusicNotifications?: () => void;
 
   constructor(private readonly config: DaemonConfig) {
     this.slackService = new SlackService(config.slackTokens, config.telemetry, config.slackAdapter);
@@ -93,6 +95,11 @@ export class SlackStatusBotDaemon {
     console.log('🚀 Starting Slack Status Bot Daemon...');
 
     await this.runStatusOperation(() => this.statusManager.restoreProtectedStatusFromSlack());
+    if (!this.running) return;
+
+    if (this.config.subscribeMusicPlaybackChanges) {
+      this.stopMusicNotifications = this.sourceRegistry.watchMusicChanges(this.config.subscribeMusicPlaybackChanges);
+    }
 
     // Start polling loops
     this.startSourcePolling();
@@ -111,6 +118,8 @@ export class SlackStatusBotDaemon {
     }
 
     this.running = false;
+    this.stopMusicNotifications?.();
+    this.stopMusicNotifications = undefined;
     console.log('Stopping daemon...');
 
     // Clear all intervals
