@@ -159,7 +159,7 @@ it.each([
     if (failing) throw Object.assign(new Error('Command failed: private command with raw stdout'), {
       code: 1, stderr: `${stderr}\nPrivate artist - Private song`, stdout: 'Private song',
     });
-    return { stdout: command.includes('player state') ? 'playing' : 'Private artist - Private song', stderr: '' };
+    return { stdout: 'playing\nPrivate artist - Private song', stderr: '' };
   }) as unknown as typeof exec);
   expect((await daemon.getSourceStatuses()).spotify.isActive).toBe(false);
   expect((await daemon.getSourceStatuses()).spotify.isActive).toBe(false);
@@ -170,7 +170,7 @@ it.each([
   const diagnosticEvents = events.filter(event => ['$exception', 'diagnostic_summary', 'diagnostic_recovered'].includes(event.event));
   expect(diagnosticEvents.map(event => event.event)).toEqual(['$exception', 'diagnostic_summary', 'diagnostic_recovered']);
   for (const event of diagnosticEvents) {
-    expect(event.properties).toMatchObject({ source: 'spotify', step: 'spotify.player_state', code, exit_code: 1,
+    expect(event.properties).toMatchObject({ source: 'spotify', step: 'spotify.playback', code, exit_code: 1,
       message: expect.stringContaining(message) });
     expect(event.properties.network_code).toBeUndefined();
   }
@@ -271,7 +271,7 @@ it('explains a music cooldown after a clock adjustment without counting it as su
   daemon.toggleSource('spotify', true);
   let track = 'Private first track';
   vi.mocked(exec).mockImplementation((async (command: string) => ({ stderr: '', stdout:
-    command.startsWith('pgrep') ? '42' : command.includes('player state') ? 'playing' : track,
+    command.startsWith('pgrep') ? '42' : `playing\n${track}`,
   })) as unknown as typeof exec);
   const started = Date.now();
   const first = daemon.setSourceOrder(DEFAULT_SOURCE_ORDER);
@@ -292,7 +292,7 @@ it('explains a lower-priority activation and keeps later unchanged decisions qui
   let zoomActive = false;
   vi.mocked(exec).mockImplementation((async (command: string) => ({ stderr: '', stdout:
     command.startsWith('lsof') ? zoomActive ? 'zoom UDP 127.0.0.1:5000' : '' :
-      command.startsWith('pgrep') ? '42' : command.includes('player state') ? 'playing' : 'Private track',
+      command.startsWith('pgrep') ? '42' : 'playing\nPrivate track',
   })) as unknown as typeof exec);
   await daemon.start();
   await vi.advanceTimersByTimeAsync(7000);

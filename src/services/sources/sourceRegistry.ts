@@ -9,9 +9,11 @@ import { SpotifyAdapter } from './spotify';
 import { YouTubeMusicAdapter } from './youtubeMusic';
 
 export type RegisteredSourceStatus = SourceStatus & { enabled: boolean };
+export type MusicSource = 'spotify' | 'appleMusic';
+export type SubscribeMusicPlaybackChanges = (onChange: (source: MusicSource) => void) => () => void;
 
 export class SourceRegistry {
-  private readonly adapters: Record<SourceName, ISourceAdapter>;
+  private readonly adapters: Record<SourceName, ISourceAdapter> & { spotify: SpotifyAdapter; appleMusic: AppleMusicAdapter };
 
   constructor(private readonly telemetry?: HostTelemetry, private readonly commandRunner?: CommandRunner) {
     this.adapters = {
@@ -26,6 +28,27 @@ export class SourceRegistry {
 
   getSourceNames(): SourceName[] {
     return [...DEFAULT_SOURCE_ORDER];
+  }
+
+  /** Refresh on native events, with slower polling if notification registration fails. */
+  watchMusicChanges(subscribe: SubscribeMusicPlaybackChanges): () => void {
+    let unsubscribe = () => {};
+    let cacheLifetimeMs = 60000;
+    try {
+      unsubscribe = subscribe(source => this.adapters[source].invalidatePlayback());
+    } catch (error) {
+      // Registration failure must not bring back a new osascript process every second.
+      cacheLifetimeMs = 5000;
+      console.error('Could not subscribe to music playback changes:', error);
+      this.telemetry?.reportDiagnostic(error, { component: 'runtime', step: 'music_notifications.start' });
+    }
+    for (const source of ['spotify', 'appleMusic'] as const) this.adapters[source].setPlaybackCacheLifetime(cacheLifetimeMs);
+    return () => {
+      try { unsubscribe(); }
+      finally {
+        for (const source of ['spotify', 'appleMusic'] as const) this.adapters[source].setPlaybackCacheLifetime(0);
+      }
+    };
   }
 
   getAdapter(sourceName: SourceName): ISourceAdapter {

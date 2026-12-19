@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildAppleScriptCommand, readAppleScriptOutput } from '../probes/appleScriptProbe';
+import { buildAppleScriptCommand, readAppleScriptOutput, readMusicPlayback } from '../probes/appleScriptProbe';
 import { commandHasOutput, readCommandOutput } from '../probes/commandProbe';
 import { hasMacUdpConnectionMatch } from '../probes/networkProbe';
 import { getMacNowPlayingInfo } from '../probes/nowPlayingProbe';
@@ -51,6 +51,19 @@ describe('source probe seams', () => {
     }));
 
     expect(output).toBe('playing');
+  });
+
+  it('reads a single playback snapshot without losing multiline or quoted track names', async () => {
+    const runner = vi.fn(async () => ({ stdout: 'playing\nArtist - A "song"\n(second line)\n', stderr: '' }));
+    await expect(readMusicPlayback('Spotify', runner)).resolves.toEqual({
+      playerState: 'playing', track: 'Artist - A "song"\n(second line)',
+    });
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it('reads paused playback without requiring current-track metadata', async () => {
+    await expect(readMusicPlayback('Music', async () => ({ stdout: 'paused\n', stderr: '' })))
+      .resolves.toEqual({ playerState: 'paused', track: null });
   });
 
   it('checks macOS process activity through the process probe', async () => {

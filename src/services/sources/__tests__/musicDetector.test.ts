@@ -9,8 +9,7 @@ describe('MusicDetector', () => {
       emoji: ':spotify_2:',
       isAvailable: () => false,
       isRunning: vi.fn(),
-      getPlayerState: vi.fn(),
-      getTrack: vi.fn(),
+      getPlayback: vi.fn(),
     });
 
     await expect(detector.getStatus()).resolves.toEqual({
@@ -26,8 +25,7 @@ describe('MusicDetector', () => {
       emoji: ':spotify_2:',
       isAvailable: () => true,
       isRunning,
-      getPlayerState: vi.fn(),
-      getTrack: vi.fn(),
+      getPlayback: vi.fn(),
     });
 
     await expect(detector.getStatus()).resolves.toEqual({
@@ -43,8 +41,7 @@ describe('MusicDetector', () => {
       emoji: ':spotify_2:',
       isAvailable: () => true,
       isRunning: vi.fn().mockResolvedValue(true),
-      getPlayerState: vi.fn().mockResolvedValue('playing'),
-      getTrack: vi.fn().mockResolvedValue('Artist - Song'),
+      getPlayback: vi.fn().mockResolvedValue({ playerState: 'playing', track: 'Artist - Song' }),
     });
 
     await expect(detector.getStatus()).resolves.toEqual({
@@ -62,8 +59,7 @@ describe('MusicDetector', () => {
       emoji: ':spotify_2:',
       isAvailable: () => true,
       isRunning: vi.fn().mockResolvedValue(true),
-      getPlayerState: vi.fn().mockResolvedValue('paused'),
-      getTrack: vi.fn(),
+      getPlayback: vi.fn().mockResolvedValue({ playerState: 'paused', track: null }),
     });
 
     await expect(detector.getStatus()).resolves.toEqual({
@@ -80,8 +76,7 @@ describe('MusicDetector', () => {
       emoji: ':spotify_2:',
       isAvailable: () => true,
       isRunning: vi.fn().mockResolvedValue(true),
-      getPlayerState: vi.fn().mockRejectedValue(new Error('boom')),
-      getTrack: vi.fn(),
+      getPlayback: vi.fn().mockRejectedValue(new Error('boom')),
     });
 
     await expect(detector.getStatus()).resolves.toEqual({
@@ -94,21 +89,46 @@ describe('MusicDetector', () => {
     );
   });
 
-  it('supports music sources that do not need a separate running probe', async () => {
+  it('does not activate a playing source without track metadata', async () => {
     const detector = new MusicDetector({
-      name: 'Apple Music',
-      emoji: ':apple_music:',
-      isAvailable: () => true,
-      getPlayerState: vi.fn().mockResolvedValue('playing'),
-      getTrack: vi.fn().mockResolvedValue('Artist - Song'),
+      name: 'Apple Music', isAvailable: () => true,
+      isRunning: async () => true,
+      getPlayback: async () => ({ playerState: 'playing', track: null }),
     });
+    expect((await detector.getStatus()).isActive).toBe(false);
+  });
 
-    await expect(detector.getStatus()).resolves.toEqual({
-      name: 'Apple Music',
-      isActive: true,
-      title: 'Artist - Song',
-      emoji: ':apple_music:',
-      message: 'Artist - Song',
-    });
+  it('coalesces overlapping reads and preserves an invalidation received during a read', async () => {
+    let finish!: (playback: { playerState: string; track: string }) => void;
+    const getPlayback = vi.fn(() => new Promise<{ playerState: string; track: string }>(resolve => { finish = resolve; }));
+    const detector = new MusicDetector({ name: 'Spotify', isAvailable: () => true,
+      isRunning: async () => true, getPlayback });
+    detector.setCacheLifetime(60000);
+    const first = detector.getStatus();
+    const concurrent = detector.getStatus();
+    await Promise.resolve();
+    expect(getPlayback).toHaveBeenCalledOnce();
+    detector.invalidate();
+    finish({ playerState: 'playing', track: 'First' });
+    await Promise.all([first, concurrent]);
+    const refreshed = detector.getStatus();
+    await Promise.resolve();
+    finish({ playerState: 'playing', track: 'Second' });
+    expect((await refreshed).message).toBe('Second');
+    expect(getPlayback).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears cached playback on quit and reads fresh metadata after relaunch', async () => {
+    const isRunning = vi.fn().mockResolvedValue(true);
+    const getPlayback = vi.fn().mockResolvedValue({ playerState: 'playing', track: 'First' });
+    const detector = new MusicDetector({ name: 'Spotify', isAvailable: () => true, isRunning, getPlayback });
+    detector.setCacheLifetime(60000);
+    expect((await detector.getStatus()).isActive).toBe(true);
+    isRunning.mockResolvedValue(false);
+    expect((await detector.getStatus()).isActive).toBe(false);
+    isRunning.mockResolvedValue(true);
+    getPlayback.mockResolvedValue({ playerState: 'paused', track: null });
+    expect((await detector.getStatus()).isActive).toBe(false);
+    expect(getPlayback).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.4.2] - 2026-12-19
+
+## Fixed
+
+- Spotify and Apple Music detection on macOS now avoids repeated AppleScript launches for unchanged playback and closed apps, reducing observed WindowServer port growth, which in rare cases could have caused crashes of WindowServer
+
 ## [2.4.1] - 2026-11-18
 
 ## Fixed
