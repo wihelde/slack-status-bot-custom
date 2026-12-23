@@ -68,6 +68,20 @@ it('recognizes the Slack workspace sign-in redirect during a hidden profile read
   expect(testBrowser.window.destroy).toHaveBeenCalledOnce();
 });
 
+it('waits for the sign-in URL when Slack disposes the old renderer before navigating', async () => {
+  const testBrowser = browser('https://app.slack.com/client/TBLOGGER', undefined);
+  const url = vi.spyOn(testBrowser.contents, 'getURL');
+  testBrowser.contents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+    setTimeout(() => url.mockReturnValue('https://app.slack.com/ssb/first'), 20);
+    throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+  });
+  const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
+
+  expect(await connection.workspace.transport.readProfile()).toEqual({ kind: 'reauthentication-required' });
+  expect(testBrowser.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledOnce();
+  expect(testBrowser.window.destroy).toHaveBeenCalledOnce();
+});
+
 it('keeps the approved live DND pause short and delivers the command only to the configured DM', async () => {
   const testBrowser = browser('https://app.slack.com/client/TBLOGGER/DSELF', { kind: 'ok', enabled: true });
   const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });

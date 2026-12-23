@@ -74,7 +74,7 @@ interface Dependencies {
 }
 
 const unsignedSlackPage = (url: URL) => /(?:^|\/)signin(?:\/|$)/.test(url.pathname) ||
-  (url.origin === slackAppOrigin && /^\/workspace-signin\/?$/.test(url.pathname));
+  (url.origin === slackAppOrigin && /^\/(?:workspace-signin|ssb\/first)\/?$/.test(url.pathname));
 const slackOrigin = (value: string): URL | undefined => {
   try {
     const url = new URL(value);
@@ -156,7 +156,21 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
       if (finalLocationFailure) return { kind: finalLocationFailure };
       return result && typeof result === 'object' && 'kind' in result && typeof result.kind === 'string'
         ? result as PageResult : { kind: 'unrecognized-ui' };
-    } catch { return { kind: checkLocation(contents.getURL(), selfDm) ?? 'unavailable' }; }
+    } catch (error) {
+      if (window.isDestroyed() || activated) return { kind: 'unavailable' };
+      let locationFailure = checkLocation(contents.getURL(), selfDm);
+      if (!locationFailure && /disposed|destroyed|navigated/i.test(String(error))) {
+        // Slack can tear down the old renderer before committing its sign-in redirect.
+        // Observe navigation only. Replaying a write here could apply it twice.
+        const deadline = Date.now() + 2_500;
+        do {
+          await new Promise(resolve => setTimeout(resolve, 125));
+          if (window.isDestroyed() || activated) return { kind: 'unavailable' };
+          locationFailure = checkLocation(contents.getURL(), selfDm);
+        } while (!locationFailure && Date.now() < deadline);
+      }
+      return { kind: locationFailure ?? 'unavailable' };
+    }
     finally { if (!window.isDestroyed()) window.destroy(); }
   }
 
