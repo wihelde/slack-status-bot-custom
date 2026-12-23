@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { webStatusPage, type WebStatusPageInput, type WebStatusProfile, type WebStatusPageResult } from '../webStatusPage';
 
 const original = { status_text: 'Away for lunch', status_emoji: ':broccoli:', status_expiration: 0 };
 const updated = { status_text: 'Listening', status_emoji: ':pizza:', status_expiration: 0 };
 
-function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'Don’t clear', saves = true, profile = original } = {}) {
+function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'Don’t clear', saves = true, profile = original, storesSelectedTime = true, staleAfterSave = false } = {}) {
   const priorExecCommand = document.execCommand;
   document.body.innerHTML = `
     <button aria-label="User: Sam" id="user">Profile</button>
@@ -19,17 +19,46 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
       <button id="close" aria-label="Close">×</button>
       <div id="duration" role="combobox" data-qa="custom_status_duration_default-button"></div>
       <div role="option" id="unlimited" hidden><span data-qa="no_expiration">Don’t clear</span></div>
+      <div role="option" id="custom-expiry" hidden>Choose a start and end time…</div>
+      <div id="schedule" hidden>
+        <input data-qa="date_time_picker_date_picker_input" value="Today">
+        <input aria-label="Start date and time Time" id="start-time">
+        <button data-qa="date_time_picker_date_picker_dropdown_trigger">Start calendar</button>
+        <input data-qa="date_time_picker_date_picker_input" value="Tomorrow" id="end-date">
+        <button id="end-calendar" data-qa="date_time_picker_date_picker_dropdown_trigger">End calendar</button>
+        <input aria-label="End date and time Time" id="end-time" aria-controls="end-list">
+      </div>
+      <div id="calendar" hidden>
+        <button data-qa="cal_header_next_month_btn" id="next-month">Next month</button>
+        <button aria-label="Wednesday, December 23rd, 2026" id="old-date">23</button>
+        <button aria-label="Monday, January 4th, 2027" id="future-date" hidden>4</button>
+      </div>
     </div>
     <div role="dialog" aria-label="Emoji picker" id="picker" hidden>
       <input aria-label="Emoji name" data-qa="emoji_picker_input">
       <button id="emoji-picker-pizza">Pizza</button>
+      <button id="emoji-picker-palm_tree">Palm tree</button>
     </div>`;
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const field = document.querySelector<HTMLElement>('article[aria-label="Status"]')!;
   const noExpiration = 'Don’t clear';
   let saved: WebStatusProfile = { ...profile };
   let savedDuration = duration;
-  const clearDraft = () => { get('dialog').hidden = true; get('unlimited').hidden = true; };
+  let stale: { profile: WebStatusProfile; duration: string } | undefined;
+  const chooseEmoji = (code: string) => {
+    const emoji = get('emoji');
+    emoji.replaceChildren();
+    emoji.setAttribute('aria-label', code ? `Status emoji: ${code.replaceAll('_', ' ')} emoji` : 'Status emoji: none');
+    if (code) {
+      const icon = document.createElement('img');
+      icon.setAttribute('data-stringify-emoji', `:${code}:`);
+      emoji.append(icon);
+    }
+  };
+  const tomorrow = new Date();
+  tomorrow.setHours(0, 0, 0, 0);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const clearDraft = () => { get('dialog').hidden = true; get('unlimited').hidden = true; get('custom-expiry').hidden = true; };
 
   // Model the remote app's visible response to browser-native rich editor commands.
   document.execCommand = (command, _, value) => {
@@ -40,25 +69,61 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
   };
   get('user').onclick = () => { get('menu').hidden = false; };
   get('edit').onclick = () => {
+    const observed = stale ?? { profile: saved, duration: savedDuration };
+    stale = undefined;
     get('menu').hidden = true;
     get('dialog').hidden = false;
-    field.textContent = saved.status_text || '\n\u200b';
-    const code = saved.status_emoji.slice(1, -1);
-    get('emoji').setAttribute('aria-label', code ? `Status emoji: ${code} emoji` : 'Status emoji: none');
-    get('duration').textContent = savedDuration || 'Today';
-    get('duration').hidden = !saved.status_text && !saved.status_emoji;
+    field.textContent = observed.profile.status_text || '\n\u200b';
+    const code = observed.profile.status_emoji.slice(1, -1);
+    chooseEmoji(code);
+    get('duration').textContent = observed.duration || 'Today';
+    get('duration').hidden = !observed.profile.status_text && !observed.profile.status_emoji;
+    get('schedule').hidden = !observed.profile.status_expiration;
+    get<HTMLInputElement>('start-time').value = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    get<HTMLInputElement>('end-time').value = observed.profile.status_expiration
+      ? new Date(observed.profile.status_expiration * 1000).getMinutes() === 0 ? '12:00 AM' : '12:30 AM' : '5:00 PM';
+    get<HTMLInputElement>('end-date').value = !observed.profile.status_expiration ||
+      observed.profile.status_expiration < tomorrow.getTime() / 1000 + 86400 ? 'Tomorrow' : 'January 4th, 2027';
   };
-  get('duration').onclick = () => { get('unlimited').hidden = false; };
-  get('unlimited').onclick = () => { get('duration').textContent = noExpiration; get('unlimited').hidden = true; };
+  get('duration').onclick = () => { get('unlimited').hidden = false; get('custom-expiry').hidden = false; };
+  get('unlimited').onclick = () => { get('duration').textContent = noExpiration; get('unlimited').hidden = true; get('custom-expiry').hidden = true; };
+  get('custom-expiry').onclick = () => {
+    get('duration').textContent = 'Choose a start and end time…';
+    get('schedule').hidden = false;
+    get('custom-expiry').hidden = true;
+    get('unlimited').hidden = true;
+  };
+  get('end-time').onclick = () => {
+    get('end-list')?.remove();
+    const list = document.createElement('div');
+    list.id = 'end-list';
+    list.setAttribute('role', 'listbox');
+    list.innerHTML = '<div role="option" id="end-time_option_0">12:00 AM</div>';
+    get('schedule').append(list);
+    get('end-time_option_0').onclick = () => { get<HTMLInputElement>('end-time').value = '12:00 AM'; list.remove(); };
+  };
+  get('end-calendar').onclick = () => { get('calendar').hidden = false; };
+  get('next-month').onclick = () => { get('old-date').hidden = true; get('future-date').hidden = false; };
+  get('future-date').onclick = () => {
+    get<HTMLInputElement>('end-date').value = 'January 4th, 2027';
+    get('calendar').hidden = true;
+  };
   get('emoji').onclick = () => { get('picker').hidden = false; };
   get('emoji-picker-pizza').onclick = () => {
-    get('emoji').setAttribute('aria-label', 'Status emoji: pizza emoji');
+    chooseEmoji('pizza');
+    get('picker').hidden = true;
+  };
+  get('emoji-picker-palm_tree').onclick = () => {
+    chooseEmoji('palm_tree');
     get('picker').hidden = true;
   };
   get('save').onclick = () => {
     if (saves) {
-      const emoji = get('emoji').getAttribute('aria-label')?.match(/Status emoji: (.+) emoji/)?.[1] ?? '';
-      saved = { status_text: field.textContent ?? '', status_emoji: `:${emoji}:`, status_expiration: 0 };
+      if (staleAfterSave) stale = { profile: saved, duration: savedDuration };
+      const emoji = get('emoji').querySelector('[data-stringify-emoji]')?.getAttribute('data-stringify-emoji') ?? '';
+      const endDay = get<HTMLInputElement>('end-date').value === 'Tomorrow' ? tomorrow : new Date(2027, 0, 4);
+      const expiry = get('schedule').hidden ? 0 : endDay.getTime() / 1000 + (storesSelectedTime ? 0 : 1800);
+      saved = { status_text: field.textContent ?? '', status_emoji: emoji, status_expiration: expiry };
       savedDuration = get('duration').textContent ?? '';
     }
     clearDraft();
@@ -77,6 +142,7 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
   return {
     run: (args: Request) => invoke(new URL(pathname, 'https://app.slack.com'), { teamId: 'TBLOGGER', waitMs: 20, ...args } satisfies WebStatusPageInput),
     menuOpened: () => !get('menu').hidden,
+    midnight: tomorrow.getTime() / 1000,
     close: () => { document.execCommand = priorExecCommand; document.body.replaceChildren(); },
   };
 }
@@ -105,6 +171,40 @@ describe('Slack web workspace status', () => {
     try {
       expect(await page.run({ operation: 'read' })).toEqual({ kind: 'unsupported-expiration' });
       expect(await page.run({ operation: 'clear', expected: original })).toEqual({ kind: 'unsupported-expiration' });
+    } finally { page.close(); }
+  });
+
+  it('selects midnight in Slack and reads back the expiry of the active status', async () => {
+    const page = slackStatusPage();
+    try {
+      const holiday = { status_text: 'On holiday', status_emoji: ':palm_tree:', status_expiration: page.midnight };
+      expect(await page.run({ operation: 'set', profile: holiday, expected: original })).toEqual({ kind: 'ok', profile: holiday });
+      expect(await page.run({ operation: 'read' })).toEqual({ kind: 'ok', profile: holiday });
+      expect(await page.run({ operation: 'clear', expected: holiday })).toEqual({ kind: 'ok', profile: { status_text: '', status_emoji: '', status_expiration: 0 } });
+    } finally { page.close(); }
+  });
+
+  it('reports a mismatch when Slack saves a different expiry', async () => {
+    const page = slackStatusPage({ storesSelectedTime: false });
+    try {
+      expect(await page.run({ operation: 'set', profile: { ...updated, status_expiration: page.midnight } })).toEqual({ kind: 'readback-mismatch' });
+    } finally { page.close(); }
+  });
+
+  it('uses the calendar to select a return date in the following year', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 16, 30));
+    const page = slackStatusPage();
+    try {
+      const holiday = { ...updated, status_expiration: new Date(2027, 0, 4).getTime() / 1000 };
+      expect(await page.run({ operation: 'set', profile: holiday })).toEqual({ kind: 'ok', profile: holiday });
+    } finally { page.close(); vi.useRealTimers(); }
+  });
+
+  it('reopens the editor when Slack initially shows a stale status after saving', async () => {
+    const page = slackStatusPage({ staleAfterSave: true });
+    try {
+      const holiday = { ...updated, status_expiration: page.midnight };
+      expect(await page.run({ operation: 'set', profile: holiday })).toEqual({ kind: 'ok', profile: holiday });
     } finally { page.close(); }
   });
 

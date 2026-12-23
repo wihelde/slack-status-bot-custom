@@ -73,6 +73,30 @@ describe('Shared Status delivery through API and Slack web connections', () => {
       expect.objectContaining({ teamId: 'TWEB', health: 'reachable', delivery: expect.objectContaining({ profile: 'delivered' }) }),
     ]);
   });
+
+  it('keeps Holiday active through the last day in both connection modes', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 12));
+    const api = mockApi();
+    const web = mockWeb();
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    const delivery = daemon.setHoliday('24.12.2026');
+    await vi.advanceTimersByTimeAsync(3000);
+
+    const midnight = new Date(2026, 11, 25).getTime() / 1000;
+    expect(await delivery).toBe(true);
+    expect(api.mock.calls.find(([url]) => url === '/users.profile.set')?.[1].profile).toMatchObject({
+      status_emoji: STATUS_MESSAGES.HOLIDAY_EMOJI, status_expiration: midnight - 1,
+    });
+    expect(web.setProfile).toHaveBeenCalledWith(expect.objectContaining({
+      status_emoji: STATUS_MESSAGES.HOLIDAY_EMOJI, status_expiration: midnight,
+    }), empty);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({ teamId: 'TWEB',
+      delivery: expect.objectContaining({ profile: 'delivered' }), profile: expect.objectContaining({ status_expiration: midnight }),
+    }));
+  });
   it('pauses only an expired workspace, requests reauthentication once, and never retries its writes over the API', async () => {
     const api = mockApi();
     const web = mockWeb();

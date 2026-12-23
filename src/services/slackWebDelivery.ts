@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { STATUS_MESSAGES } from '../config/statusConfig';
 import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
 import type { SlackProfile } from './slack';
 import { logger } from '../utils/logger';
@@ -47,6 +48,14 @@ interface SlackWebDeliveryOptions {
 const sameProfile = (actual: SlackProfile, expected: SlackProfile) =>
   actual.status_emoji === expected.status_emoji && actual.status_text === expected.status_text &&
   (actual.status_expiration ?? 0) === (expected.status_expiration ?? 0);
+
+/** Use the first minute of the return day because Slack's web picker has no seconds. */
+function webProfile(profile: SlackProfile): SlackProfile {
+  if (profile.status_emoji !== STATUS_MESSAGES.HOLIDAY_EMOJI || !profile.status_expiration) return profile;
+  const end = new Date(profile.status_expiration * 1000);
+  if (end.getHours() !== 23 || end.getMinutes() !== 59 || end.getSeconds() !== 59) return profile;
+  return { ...profile, status_expiration: profile.status_expiration + 1 };
+}
 
 /** Owns web connection health and delivery without adding web updates to the API retry queue. */
 export class SlackWebDelivery {
@@ -144,16 +153,18 @@ export class SlackWebDelivery {
   private async apply(entry: Entry, operation: WebOperation, manual: boolean): Promise<boolean> {
     const current = await this.read(entry);
     if (!current) return false;
-    if (operation.kind === 'profile' && sameProfile(current, operation.profile)) return true;
+    const target = operation.kind === 'profile' ? webProfile(operation.profile) : undefined;
+    if (target && sameProfile(current, target)) return true;
     if (!manual && !this.options.canChangeProfile(current)) return false;
 
     const transport = entry.connection.transport;
     if (operation.kind === 'presence') return !!await this.request(entry, () => transport.setPresence(operation.presence));
     if (operation.kind === 'dnd') return !!await this.request(entry, () => transport.setDnd(operation.action));
 
-    if (!await this.request(entry, () => transport.setProfile(operation.profile, { ...current }))) return false;
+    const intended = target ?? operation.profile;
+    if (!await this.request(entry, () => transport.setProfile(intended, { ...current }))) return false;
     const actual = await this.read(entry);
-    if (actual && sameProfile(actual, operation.profile)) return true;
+    if (actual && sameProfile(actual, intended)) return true;
     if (!entry.issue || entry.issue === 'unavailable') this.setIssue(entry, 'unconfirmed');
     return false;
   }

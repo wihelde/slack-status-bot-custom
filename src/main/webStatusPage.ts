@@ -49,8 +49,37 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
   const dialog = () => find(document, '[role="dialog"],dialog', element => label(element) === 'Set a status' || !!find(element, fieldSelector));
   const statusField = (editor: HTMLElement) => find(editor, fieldSelector);
   const emojiButton = (editor: HTMLElement) => find(editor, '[data-qa="custom_status_input_emoji_picker"]');
+  const emojiCode = (button: HTMLElement) => {
+    const shortcode = button.querySelector('[data-stringify-emoji]')?.getAttribute('data-stringify-emoji');
+    if (shortcode && /^:[a-z0-9_+-]+:$/i.test(shortcode)) return shortcode.toLowerCase();
+    const code = /^Status emoji:\s+([a-z0-9_+-]+)\s+emoji$/i.exec(label(button))?.[1];
+    return code ? `:${code.toLowerCase()}:` : undefined;
+  };
   const durationButton = (editor: HTMLElement) => find(editor, '[data-qa="custom_status_duration_default-button"],#custom_status_duration_default_button');
   const noExpiration = (value: string) => /^Don[’']t clear$/i.test(value);
+  const customDuration = /^Choose a start and end time(?:…|\.\.\.)?$/i;
+  const dateFields = (editor: HTMLElement) => [...editor.querySelectorAll<HTMLInputElement>('input[data-qa="date_time_picker_date_picker_input"]')];
+  const endTime = (editor: HTMLElement) => editor.querySelector<HTMLInputElement>('input[aria-label="End date and time Time"]');
+  const calendarLabel = (date: Date) => new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).format(date);
+  const standardDateLabel = (value: string) => value.replace(/^\w+,\s*/, '').replace(/(\d)(?:st|nd|rd|th)\b/g, '$1');
+  function parseDate(value: string) {
+    const date = new Date();
+    date.setHours(0, 0, 0, 0);
+    if (/^Today$/i.test(value)) return date;
+    if (/^Tomorrow$/i.test(value)) { date.setDate(date.getDate() + 1); return date; }
+    const normalized = standardDateLabel(value);
+    if (!/^[a-z]{3,9}\s+\d{1,2},?\s+\d{4}$/i.test(normalized)) return;
+    const parsed = new Date(normalized);
+    return Number.isFinite(parsed.valueOf()) ? parsed : undefined;
+  }
+  function readScheduledEnd(editor: HTMLElement) {
+    const fields = dateFields(editor);
+    const date = fields.length === 2 ? parseDate(fields[1].value) : undefined;
+    const time = /^(1[0-2]|[1-9]):([0-5]\d)\s*([AP])M$/i.exec(endTime(editor)?.value.trim() ?? '');
+    if (!date || !time) return;
+    date.setHours(Number(time[1]) % 12 + (time[3].toUpperCase() === 'P' ? 12 : 0), Number(time[2]), 0, 0);
+    return date.getTime() / 1000;
+  }
   const empty = { status_text: '', status_emoji: '', status_expiration: 0 };
   const whitespace = /^[\s\u200b\u200c\u200d\u2060\ufeff]*$/u;
   const fieldValue = (element: HTMLElement) => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
@@ -76,14 +105,17 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
     const text = statusField(editor);
     if (!emoji || !text) return;
     const value = fieldValue(text);
-    const code = /^Status emoji:\s+([a-z0-9_+-]+)\s+emoji$/i.exec(label(emoji))?.[1];
+    const code = emojiCode(emoji);
     const noEmoji = /^Status emoji: none$|^Choose an emoji$|^Select an emoji$/i.test(label(emoji));
     if (noEmoji && whitespace.test(value)) return { kind: 'read', profile: empty };
     if (!code && !noEmoji) return;
     const duration = durationButton(editor);
     if (!duration) return;
-    if (!noExpiration(label(duration))) return { kind: 'unsupported-expiration' };
-    return { kind: 'read', profile: { status_text: value, status_emoji: code ? `:${code.toLowerCase()}:` : '', status_expiration: 0 } };
+    const durationLabel = label(duration);
+    if (!noExpiration(durationLabel) && !customDuration.test(durationLabel)) return { kind: 'unsupported-expiration' };
+    const expiration = noExpiration(durationLabel) ? 0 : readScheduledEnd(editor);
+    if (expiration === undefined) return;
+    return { kind: 'read', profile: { status_text: value, status_emoji: code ?? '', status_expiration: expiration } };
   }
   const closeEditor = (editor: HTMLElement) => click(find(editor, controls, element => element.getAttribute('data-qa') === 'sk_close_modal_button' || /^Close$|^Cancel$/i.test(label(element))));
   function setText(field: HTMLElement, value: string) {
@@ -105,8 +137,60 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
     return value ? fieldValue(field) === value : whitespace.test(fieldValue(field));
   }
 
-  // Slack's visible exact-date option creates a scheduled status, a different operation.
-  if (operation === 'set' && input.profile.status_expiration !== 0) return { kind: 'unsupported-expiration' };
+  async function selectMidnight(editor: HTMLElement, duration: HTMLElement, timestamp: number) {
+    if (!customDuration.test(label(duration))) {
+      if (!click(duration) || !click(await wait(() => find(document, '[role="option"]',
+        element => customDuration.test(label(element)))))) return false;
+    }
+    const target = new Date(timestamp * 1000);
+    const dateInputs = await wait(() => dateFields(editor).length === 2 && dateFields(editor));
+    if (!dateInputs) return false;
+    const endDate = parseDate(dateInputs[1].value);
+    if (!endDate) return false;
+    if (endDate.getTime() !== target.getTime()) {
+      const triggers = [...editor.querySelectorAll<HTMLElement>('[data-qa="date_time_picker_date_picker_dropdown_trigger"]')];
+      if (triggers.length !== 2 || !click(triggers[1])) return false;
+      const day = () => find(document, 'button[aria-label]', element => standardDateLabel(label(element)) === calendarLabel(target));
+      const months = (target.getFullYear() - endDate.getFullYear()) * 12 + target.getMonth() - endDate.getMonth();
+      if (Math.abs(months) > 24) return false;
+      const direction = months < 0 ? 'previous' : 'next';
+      const datesShown = () => [...document.querySelectorAll<HTMLElement>('button[aria-label]')]
+        .filter(element => visible(element) && /^\w+,\s+\w+\s+\d/.test(label(element))).map(label).join('|');
+      for (let month = 0; month < Math.abs(months) && !day(); month++) {
+        const nav = await wait(() => find(document, `[data-qa="cal_header_${direction}_month_btn"]`));
+        const previous = datesShown();
+        if (!click(nav) || !await wait(() => datesShown() !== previous)) return false;
+      }
+      if (!click(await wait(day)) || !await wait(() => parseDate(dateFields(editor)[1]?.value ?? '')?.getTime() === target.getTime())) return false;
+    }
+    const time = await wait(() => endTime(editor) ?? undefined);
+    if (!time) return false;
+    if (readScheduledEnd(editor) !== timestamp) {
+      time.focus({ preventScroll: true });
+      if (!click(time)) return false;
+      const list = await wait(() => {
+        const id = time.getAttribute('aria-controls');
+        return id ? document.getElementById(id) ?? undefined : undefined;
+      });
+      if (!list) return false;
+      const firstOption = await wait(() => find(list, '[role="option"]'));
+      if (!firstOption) return false;
+      // The scroll container is nested inside Slack's virtualized listbox.
+      for (let node = firstOption.parentElement; node && list.contains(node); node = node.parentElement) {
+        if (node.scrollHeight > node.clientHeight) node.scrollTop = 0;
+      }
+      const midnight = await wait(() => find(list, '[role="option"]', element => /^12:00\s*AM$/i.test(label(element))));
+      if (!click(midnight)) return false;
+    }
+    return !!await wait(() => readScheduledEnd(editor) === timestamp);
+  }
+
+  if (operation === 'set' && input.profile.status_expiration !== 0) {
+    const timestamp = input.profile.status_expiration;
+    const date = new Date(timestamp * 1000);
+    if (!Number.isSafeInteger(timestamp) || timestamp * 1000 <= Date.now() ||
+        date.getHours() !== 0 || date.getMinutes() !== 0 || date.getSeconds() !== 0) return { kind: 'unsupported-expiration' };
+  }
   const editor = await openEditor();
   if (!editor) return fail('profile');
   const initial = await wait(() => readDraft(editor));
@@ -132,14 +216,16 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
       const choice = await wait(() => find(document, `[id="emoji-picker-${code}"],[data-testid="emoji-picker-${code}"]`));
       if (!click(choice) || !await wait(() => {
         const button = emojiButton(editor);
-        return !!button && label(button).toLowerCase() === `status emoji: ${code.toLowerCase()} emoji`;
+        return !!button && emojiCode(button) === intended.status_emoji;
       })) { closeEditor(editor); return fail('draft'); }
     }
     const field = statusField(editor);
     if (!field || !setText(field, intended.status_text)) { closeEditor(editor); return fail('draft'); }
     const duration = await wait(() => durationButton(editor));
     if (!duration) { closeEditor(editor); return fail('draft'); }
-    if (!noExpiration(label(duration))) {
+    if (intended.status_expiration) {
+      if (!await selectMidnight(editor, duration, intended.status_expiration)) { closeEditor(editor); return { kind: 'unsupported-expiration' }; }
+    } else if (!noExpiration(label(duration))) {
       if (!click(duration)) { closeEditor(editor); return fail('draft'); }
       const unlimited = await wait(() => find(document, '[role="option"],[role="menuitem"]', element =>
         !!element.querySelector('[data-qa="no_expiration"]') || noExpiration(label(element))));
@@ -153,11 +239,15 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
   }
 
   if (!await wait(() => !dialog())) return fail('submit');
-  const verification = await openEditor();
-  if (!verification) return fail('read');
-  const actual = await wait(() => readDraft(verification));
-  if (!closeEditor(verification)) return fail('close');
-  if (!actual) return fail('read');
-  if (actual.kind === 'unsupported-expiration' || !same(actual.profile, intended)) return { kind: 'readback-mismatch' };
-  return { kind: 'ok', profile: actual.profile };
+  // Slack can open the first readback from its old profile while the save propagates.
+  // Retry the read once without resubmitting the profile or creating another schedule.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const verification = await openEditor();
+    if (!verification) return fail('read');
+    const actual = await wait(() => readDraft(verification));
+    if (!closeEditor(verification)) return fail('close');
+    if (actual?.kind === 'read' && same(actual.profile, intended)) return { kind: 'ok', profile: actual.profile };
+    if (!await wait(() => !dialog())) return fail('close');
+  }
+  return { kind: 'readback-mismatch' };
 }
