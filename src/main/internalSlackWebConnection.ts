@@ -5,6 +5,7 @@ import { webStatusPage } from './webStatusPage';
 import { slackWebPresencePage } from './slackWebPresencePage';
 import { slackWebDndPage } from './slackWebDndPage';
 import { slackWebDndCommandPage } from './slackWebDndCommandPage';
+import { logger } from '../utils/logger';
 
 const workspaceUrl = 'https://bloggerbutze.slack.com/';
 const slackAppOrigin = 'https://app.slack.com';
@@ -66,14 +67,14 @@ interface SlackWebTestWindow {
   };
 }
 
-type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean };
+type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean; stage?: string };
 
 interface Dependencies {
   createWindow(options: SlackWebTestWindowOptions): SlackWebTestWindow;
 }
 
-const unsignedSlackPage = (url: URL) => (url.hostname === 'slack.com' || url.hostname.endsWith('.slack.com')) &&
-  /(?:^|\/)signin(?:\/|$)/.test(url.pathname);
+const unsignedSlackPage = (url: URL) => /(?:^|\/)signin(?:\/|$)/.test(url.pathname) ||
+  (url.origin === slackAppOrigin && /^\/workspace-signin\/?$/.test(url.pathname));
 const slackOrigin = (value: string): URL | undefined => {
   try {
     const url = new URL(value);
@@ -180,9 +181,19 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
         return result.kind === 'ok' && result.presence === presence ? verified(undefined) : failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
       },
       async setDnd(action) {
-        const result = action.kind === 'disable' ? await run(slackWebDndPage, { teamId, operation: 'disable' })
+        let result = action.kind === 'disable' ? await run(slackWebDndPage, { teamId, operation: 'disable' })
           // Live verification is limited to the authorized short pause.
           : await run(slackWebDndCommandPage, { teamId, conversationId, minutes: Math.min(action.minutes, 2) }, true);
+        // The command can clear the composer before the current menu reflects the pause.
+        // Read a fresh workspace window without sending the command again.
+        if (result.kind === 'unrecognized-ui' && result.stage === 'pause-unverified') {
+          result = await run(slackWebDndPage, { teamId, operation: 'read' });
+        }
+        if (result.kind !== 'ok') {
+          logger.info('[slack-web] Internal notification pause not confirmed', {
+            action: action.kind, reason: result.kind, stage: result.stage,
+          });
+        }
         return result.kind === 'ok' && result.enabled === (action.kind === 'enable')
           ? verified(undefined) : failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
       },

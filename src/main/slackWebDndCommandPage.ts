@@ -114,10 +114,11 @@ export async function slackWebDndCommandPage({
 
     if (!notificationItem()) profile()?.click();
     const after = await wait(notificationItem);
-    if (!after) return failure('pause-unverified');
+    if (!after) return failure(plainEcho() ? 'submit-unverified' : 'pause-unverified');
     hover(after);
-    return await wait(() => workspaceIsSelf() && paused() || undefined) && !plainEcho()
-      ? { kind: 'ok', enabled: true } : failure('pause-unverified');
+    const confirmed = await wait(() => workspaceIsSelf() && paused() || undefined);
+    if (plainEcho()) return failure('submit-unverified');
+    return confirmed ? { kind: 'ok', enabled: true } : failure('pause-unverified');
   } finally {
     // Never delete a different draft, even if the workspace changed during automation.
     if (authored && unchanged()) {

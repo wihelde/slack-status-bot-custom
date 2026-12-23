@@ -54,6 +54,20 @@ it('never runs a status action in a different workspace or turns a sign-in redir
   }
 });
 
+it('recognizes the Slack workspace sign-in redirect during a hidden profile read', async () => {
+  const testBrowser = browser('https://app.slack.com/client/TBLOGGER', undefined);
+  const url = vi.spyOn(testBrowser.contents, 'getURL');
+  testBrowser.contents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+    url.mockReturnValue('https://app.slack.com/workspace-signin');
+    throw new Error('The previous renderer was destroyed by navigation');
+  });
+  const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
+
+  expect(await connection.workspace.transport.readProfile()).toEqual({ kind: 'reauthentication-required' });
+  expect(testBrowser.createWindow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ show: false }));
+  expect(testBrowser.window.destroy).toHaveBeenCalledOnce();
+});
+
 it('keeps the approved live DND pause short and delivers the command only to the configured DM', async () => {
   const testBrowser = browser('https://app.slack.com/client/TBLOGGER/DSELF', { kind: 'ok', enabled: true });
   const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
@@ -61,6 +75,22 @@ it('keeps the approved live DND pause short and delivers the command only to the
   expect(testBrowser.contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://app.slack.com/client/TBLOGGER/DSELF');
   expect(testBrowser.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledExactlyOnceWith(1001, [{
     code: expect.stringContaining('{"teamId":"TBLOGGER","conversationId":"DSELF","minutes":2}'),
+  }]);
+});
+
+it('verifies a submitted pause in a fresh Slack window when the command menu is stale', async () => {
+  const command = browser('https://app.slack.com/client/TBLOGGER/DSELF', {
+    kind: 'unrecognized-ui', stage: 'pause-unverified',
+  });
+  const readback = browser('https://app.slack.com/client/TBLOGGER/CCHANNEL', { kind: 'ok', enabled: true });
+  const createWindow = vi.fn().mockReturnValueOnce(command.window).mockReturnValueOnce(readback.window);
+  const connection = createInternalSlackWebConnection(connectionOptions, { createWindow });
+
+  expect(await connection.workspace.transport.setDnd({ kind: 'enable', minutes: 2 }))
+    .toEqual({ kind: 'ok', teamId: identity.teamId, value: undefined });
+  expect(createWindow).toHaveBeenCalledTimes(2);
+  expect(readback.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledExactlyOnceWith(1001, [{
+    code: expect.stringContaining('{"teamId":"TBLOGGER","operation":"read"}'),
   }]);
 });
 
