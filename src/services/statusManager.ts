@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { SlackService, SlackProfile, type Operation } from './slack';
-import { SlackStatusExecutor } from './slackStatusExecutor';
+import { SlackStatusExecutor, type SlackStatusChange } from './slackStatusExecutor';
 import { DayOfWeek, CustomStatusConfig, getDefaultStatusConfiguration, DEFAULT_OVERRIDABLE_PATTERNS, OverridableStatusPattern, STATUS_MESSAGES } from '../config/statusConfig';
 import { sourceName } from '../main/telemetryEvents';
 import type { AppStatusChangedEvent } from '../contracts/ipc';
@@ -94,6 +94,20 @@ export class StatusManager extends EventEmitter {
   isTrustedSharedProfile(profile: SlackProfile): boolean {
     return (!profile.status_emoji && !profile.status_text) ||
       managedEmojis.has(profile.status_emoji) || this.allowedEmojis.has(profile.status_emoji);
+  }
+
+  /** Apply the same rules to a web workspace’s freshly observed profile, including local protected statuses. */
+  canChangeWebProfile(profile: SlackProfile): boolean {
+    if (protectedEmojis.has(profile.status_emoji)) return false;
+    return this.statusDomain.canChangeStatus({ profile, state: this.statusCheckState,
+      allowedEmojis: this.allowedEmojis, overridablePatterns: this.overridablePatterns });
+  }
+
+  /** The current default plan can be delivered to one reconnected workspace without replaying old intent. */
+  getCurrentDayStatusChange(): SlackStatusChange {
+    const plan = this.statusDomain.getDayStatusPlan(this.getDayOfWeek(), this.customStatuses);
+    return { emoji: plan?.emoji ?? '', text: plan?.message ?? '', presence: plan?.presence ?? 'auto',
+      dndAction: plan?.enableDnd ? 'enable' : 'disable' };
   }
 
   async restoreProtectedStatusFromSlack(): Promise<boolean> {

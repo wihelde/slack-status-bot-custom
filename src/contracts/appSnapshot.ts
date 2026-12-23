@@ -6,11 +6,14 @@ export interface AppStatusSnapshot {
   stateCheckValue: string;
 }
 
+export type WorkspaceConnectionIssue = 'reauthentication-required' | 'workspace-mismatch' | 'unrecognized-ui' | 'unconfirmed' | 'unavailable';
+
 export interface WorkspaceStatusSnapshot {
   teamId: string | null;
   teamName: string | null;
   userName: string | null;
   health: 'reachable' | 'unavailable';
+  connectionIssue?: WorkspaceConnectionIssue;
   profile: { status_emoji: string; status_text: string; status_expiration?: number } | null;
   delivery: {
     profile?: 'delivered' | 'failed';

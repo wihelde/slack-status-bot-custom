@@ -1,0 +1,160 @@
+import { randomUUID } from 'node:crypto';
+import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
+import type { SlackProfile } from './slack';
+import { logger } from '../utils/logger';
+
+export type SlackWebResult<T = undefined> =
+  | { kind: 'ok'; teamId: string; value: T }
+  | { kind: WorkspaceConnectionIssue | 'concurrent-status-change' };
+
+export type SlackWebDnd = { kind: 'enable'; minutes: number } | { kind: 'disable' };
+
+export interface SlackWebWorkspaceTransport {
+  readProfile(): Promise<SlackWebResult<SlackProfile>>;
+  /** Compare the current profile with expected immediately before submitting the form. */
+  setProfile(target: SlackProfile, expected: SlackProfile): Promise<SlackWebResult>;
+  setPresence(presence: 'auto' | 'away'): Promise<SlackWebResult>;
+  setDnd(action: SlackWebDnd): Promise<SlackWebResult>;
+}
+
+export interface SlackWebWorkspace extends Pick<WorkspaceStatusSnapshot, 'teamName' | 'userName'> {
+  teamId: string;
+  transport: SlackWebWorkspaceTransport;
+}
+
+type Delivery = keyof WorkspaceStatusSnapshot['delivery'];
+type WebOperation =
+  | { kind: 'profile'; profile: SlackProfile }
+  | { kind: 'presence'; presence: 'auto' | 'away' }
+  | { kind: 'dnd'; action: SlackWebDnd };
+
+type Entry = {
+  connection: SlackWebWorkspace;
+  reference: string;
+  delivery: WorkspaceStatusSnapshot['delivery'];
+  issue?: WorkspaceConnectionIssue;
+  queue: Promise<unknown>;
+};
+
+interface SlackWebDeliveryOptions {
+  workspaces: SlackWebWorkspace[];
+  canChangeProfile(profile: SlackProfile): boolean;
+  onReauthenticationRequired?: (teamId: string) => void;
+  onConnectionIssueChanged?: () => void;
+  onResult(reference: string, operation: Delivery, delivered: boolean): void;
+}
+
+const sameProfile = (actual: SlackProfile, expected: SlackProfile) =>
+  actual.status_emoji === expected.status_emoji && actual.status_text === expected.status_text &&
+  (actual.status_expiration ?? 0) === (expected.status_expiration ?? 0);
+
+/** Owns web connection health and delivery without adding web updates to the API retry queue. */
+export class SlackWebDelivery {
+  private readonly entries = new Map<string, Entry>();
+
+  constructor(private readonly options: SlackWebDeliveryOptions) {
+    for (const connection of options.workspaces) {
+      if (!connection.teamId || this.entries.has(connection.teamId)) throw new Error('Duplicate or missing web workspace identity');
+      this.entries.set(connection.teamId, { connection, reference: randomUUID(), delivery: {}, queue: Promise.resolve() });
+    }
+  }
+
+  get references(): string[] { return [...this.entries.values()].map(entry => entry.reference); }
+
+  async referenceProfile(): Promise<SlackProfile | null> {
+    for (const entry of this.entries.values()) {
+      const profile = await this.enqueue(entry, () => this.read(entry));
+      if (profile) return profile;
+    }
+    return null;
+  }
+
+  async observe(): Promise<WorkspaceStatusSnapshot[]> {
+    return Promise.all([...this.entries.values()].map(entry => this.enqueue<WorkspaceStatusSnapshot>(entry, async () => {
+      const profile = await this.read(entry);
+      const { teamId, teamName, userName } = entry.connection;
+      return { teamId, teamName, userName, profile, health: profile ? 'reachable' : 'unavailable',
+        delivery: { ...entry.delivery }, ...(entry.issue && { connectionIssue: entry.issue }) };
+    })));
+  }
+
+  async deliver(operation: WebOperation, manual: boolean, teamId?: string): Promise<boolean> {
+    const selected = teamId ? [this.entries.get(teamId)].filter((entry): entry is Entry => !!entry) : [...this.entries.values()];
+    const results = await Promise.all(selected.map(entry => this.enqueue(entry, async () => {
+      const delivered = await this.apply(entry, operation, manual);
+      entry.delivery[operation.kind] = delivered ? 'delivered' : 'failed';
+      this.options.onResult(entry.reference, operation.kind, delivered);
+      return delivered;
+    })));
+    return selected.length > 0 && results.every(Boolean);
+  }
+
+  async resume(teamId: string): Promise<boolean> {
+    const entry = this.entries.get(teamId);
+    if (!entry) return false;
+    return this.enqueue(entry, async () => !!await this.read(entry, true));
+  }
+
+  private enqueue<T>(entry: Entry, work: () => Promise<T>): Promise<T> {
+    const result = entry.queue.then(work);
+    entry.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private setIssue(entry: Entry, issue: WorkspaceConnectionIssue): void {
+    if (entry.issue === issue || (entry.issue && issue === 'unavailable')) return;
+    entry.issue = issue;
+    logger.warn('[slack-web] Workspace delivery unavailable', { connectionRef: entry.reference, reason: issue });
+    this.emitConnectionIssueChange();
+    if (issue === 'reauthentication-required') {
+      try { this.options.onReauthenticationRequired?.(entry.connection.teamId); }
+      catch { logger.warn('[slack-web] Could not dispatch reauthentication notification'); }
+    }
+  }
+
+  private emitConnectionIssueChange(): void {
+    try { this.options.onConnectionIssueChanged?.(); }
+    catch { logger.warn('[slack-web] Could not dispatch connection health change'); }
+  }
+
+  private async request<T>(entry: Entry, action: () => Promise<SlackWebResult<T>>): Promise<{ value: T } | null> {
+    try {
+      const result = await action();
+      if (result.kind === 'ok') {
+        if (result.teamId === entry.connection.teamId) return { value: result.value };
+        this.setIssue(entry, 'workspace-mismatch');
+      } else if (result.kind !== 'concurrent-status-change') {
+        this.setIssue(entry, result.kind);
+      }
+    } catch { this.setIssue(entry, 'unavailable'); }
+    return null;
+  }
+
+  private async read(entry: Entry, force = false): Promise<SlackProfile | null> {
+    if (!force && entry.issue && entry.issue !== 'unavailable') return null;
+    const result = await this.request(entry, () => entry.connection.transport.readProfile());
+    if (!result) return null;
+    if (entry.issue && (force || entry.issue === 'unavailable')) {
+      entry.issue = undefined;
+      this.emitConnectionIssueChange();
+    }
+    return result.value;
+  }
+
+  private async apply(entry: Entry, operation: WebOperation, manual: boolean): Promise<boolean> {
+    const current = await this.read(entry);
+    if (!current) return false;
+    if (operation.kind === 'profile' && sameProfile(current, operation.profile)) return true;
+    if (!manual && !this.options.canChangeProfile(current)) return false;
+
+    const transport = entry.connection.transport;
+    if (operation.kind === 'presence') return !!await this.request(entry, () => transport.setPresence(operation.presence));
+    if (operation.kind === 'dnd') return !!await this.request(entry, () => transport.setDnd(operation.action));
+
+    if (!await this.request(entry, () => transport.setProfile(operation.profile, { ...current }))) return false;
+    const actual = await this.read(entry);
+    if (actual && sameProfile(actual, operation.profile)) return true;
+    if (!entry.issue || entry.issue === 'unavailable') this.setIssue(entry, 'unconfirmed');
+    return false;
+  }
+}
