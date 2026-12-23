@@ -5,6 +5,7 @@ import { webStatusPage } from './webStatusPage';
 import { slackWebPresencePage } from './slackWebPresencePage';
 import { slackWebDndPage } from './slackWebDndPage';
 import { slackWebDndCommandPage } from './slackWebDndCommandPage';
+import { findSlackSelfConversation } from './slackWebWorkspacePage';
 import { logger } from '../utils/logger';
 
 const workspaceUrl = 'https://bloggerbutze.slack.com/';
@@ -16,6 +17,14 @@ interface SlackWebTestConfig {
   teamId: string;
   conversationId: string;
   profileDirectory: string;
+}
+
+interface SlackWebTransportConfig {
+  teamId: string;
+  conversationId?: string;
+  teamName?: string;
+  userName?: string | null;
+  partition?: string;
 }
 
 /** Enable the live-test connection only in a local development build and the private prototype profile. */
@@ -67,7 +76,7 @@ interface SlackWebTestWindow {
   };
 }
 
-type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean; stage?: string };
+type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean; stage?: string; conversationId?: string };
 
 interface Dependencies {
   createWindow(options: SlackWebTestWindowOptions): SlackWebTestWindow;
@@ -101,15 +110,16 @@ function failed(kind: string): SlackWebResult<never> {
 }
 
 /** Create a dedicated browser transport for one deliberately configured Slack workspace. */
-export function createInternalSlackWebConnection(config: SlackWebTestConfig, dependencies: Dependencies) {
-  const { teamId, conversationId } = config;
+export function createInternalSlackWebConnection(config: SlackWebTransportConfig, dependencies: Dependencies) {
+  const { teamId } = config;
+  let conversationId = config.conversationId;
   const clientPath = `/client/${teamId}`;
-  const selfPath = `${clientPath}/${conversationId}`;
+  const selfPath = () => `${clientPath}/${conversationId}`;
   let loginWindow: SlackWebTestWindow | undefined;
 
   function open(show: boolean) {
     const window = dependencies.createWindow({ show, focusable: show, skipTaskbar: !show,
-      webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+      webPreferences: { partition: config.partition ?? partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const guard = (event: { preventDefault(): void }, url: string) => {
       if (!slackOrigin(url)) event.preventDefault();
     };
@@ -127,7 +137,7 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
     if (!page) return 'unavailable';
     if (unsignedSlackPage(page)) return 'reauthentication-required';
     if (page.origin !== slackAppOrigin || (page.pathname !== clientPath && !page.pathname.startsWith(`${clientPath}/`))) return 'workspace-mismatch';
-    if (selfDm && page.pathname !== selfPath) return 'workspace-mismatch';
+    if (selfDm && page.pathname !== selfPath()) return 'workspace-mismatch';
   }
 
   async function run<I>(action: (input: I) => Promise<PageResult>, input: I, selfDm = false): Promise<PageResult> {
@@ -139,7 +149,7 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
     window.on('focus', markActivated);
     const contents = window.webContents;
     try {
-      try { await bounded(contents.loadURL(`${slackAppOrigin}${selfDm ? selfPath : clientPath}`), 20_000); }
+      try { await bounded(contents.loadURL(`${slackAppOrigin}${selfDm ? selfPath() : clientPath}`), 20_000); }
       catch (error) {
         if (!/ERR_ABORTED/.test(String(error))) return { kind: checkLocation(contents.getURL(), selfDm) ?? 'unavailable' };
         await bounded((async () => {
@@ -176,7 +186,7 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
 
   const verified = <T>(value: T): SlackWebResult<T> => ({ kind: 'ok', teamId, value });
   const workspace: SlackWebWorkspace = {
-    teamId, teamName: 'bloggerbutze (web test)', userName: null,
+    teamId, teamName: config.teamName ?? 'bloggerbutze (web test)', userName: config.userName ?? null,
     transport: {
       async readProfile() {
         const result = await run(webStatusPage, { teamId, operation: 'read' });
@@ -195,9 +205,19 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
         return result.kind === 'ok' && result.presence === presence ? verified(undefined) : failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
       },
       async setDnd(action) {
-        let result = action.kind === 'disable' ? await run(slackWebDndPage, { teamId, operation: 'disable' })
-          // Live verification is limited to the authorized short pause.
-          : await run(slackWebDndCommandPage, { teamId, conversationId, minutes: Math.min(action.minutes, 2) }, true);
+        let result: PageResult;
+        if (action.kind === 'disable') {
+          result = await run(slackWebDndPage, { teamId, operation: 'disable' });
+        } else {
+          if (!conversationId) {
+            const ownConversation = await run(findSlackSelfConversation, { teamId });
+            if (ownConversation.kind !== 'ok' || !ownConversation.conversationId) return failed(ownConversation.kind);
+            conversationId = ownConversation.conversationId;
+          }
+          result = await run(slackWebDndCommandPage, { teamId, conversationId,
+            // The explicitly scoped prototype still uses a short live-test pause.
+            minutes: config.partition ? action.minutes : Math.min(action.minutes, 2) }, true);
+        }
         // The command can clear the composer before the current menu reflects the pause.
         // Read a fresh workspace window without sending the command again.
         if (result.kind === 'unrecognized-ui' && result.stage === 'pause-unverified') {
@@ -227,5 +247,9 @@ export function createInternalSlackWebConnection(config: SlackWebTestConfig, dep
     }
   }
 
-  return { workspace, signIn };
+  return {
+    workspace,
+    signIn,
+    resetSelfConversation: () => { conversationId = config.conversationId; },
+  };
 }

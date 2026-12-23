@@ -74,6 +74,33 @@ describe('Shared Status delivery through API and Slack web connections', () => {
     ]);
   });
 
+  it('adds and removes web workspaces without resetting the existing connection state', async () => {
+    const api = mockApi();
+    const web = mockWeb();
+    web.readProfile.mockResolvedValue({ kind: 'reauthentication-required' });
+    const notify = vi.fn();
+    const first = { ...webIdentity, transport: web };
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
+      onWorkspaceReauthenticationRequired: notify,
+    });
+    await daemon.updateWebConnections([first]);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(
+      expect.objectContaining({ teamId: 'TWEB', connectionIssue: 'reauthentication-required' }),
+    );
+    const second = { teamId: 'TOTHER', teamName: 'Second web workspace', userName: null, transport: mockWeb() };
+    await daemon.updateWebConnections([first, second]);
+    await daemon.updateWebConnections([first]);
+
+    const delivery = daemon.setStatus(':coffee:', 'API continues while web is signed out');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await delivery).toBe(false);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('TWEB');
+    expect(second.transport.readProfile).not.toHaveBeenCalled();
+    expect(api.mock.calls.filter(([url]) => url === '/users.profile.set')).toHaveLength(1);
+    expect(await daemon.getWorkspaceStatuses()).toHaveLength(2);
+  });
+
   it('keeps Holiday active through the last day in both connection modes', async () => {
     vi.setSystemTime(new Date(2026, 11, 23, 12));
     const api = mockApi();

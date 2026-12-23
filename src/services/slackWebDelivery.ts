@@ -41,7 +41,7 @@ interface SlackWebDeliveryOptions {
   workspaces: SlackWebWorkspace[];
   canChangeProfile(profile: SlackProfile): boolean;
   onReauthenticationRequired?: (teamId: string) => void;
-  onConnectionIssueChanged?: () => void;
+  onConnectionIssueChanged?: (teamId: string, issue?: WorkspaceConnectionIssue) => void;
   onResult(reference: string, operation: Delivery, delivered: boolean): void;
 }
 
@@ -62,9 +62,18 @@ export class SlackWebDelivery {
   private readonly entries = new Map<string, Entry>();
 
   constructor(private readonly options: SlackWebDeliveryOptions) {
-    for (const connection of options.workspaces) {
-      if (!connection.teamId || this.entries.has(connection.teamId)) throw new Error('Duplicate or missing web workspace identity');
-      this.entries.set(connection.teamId, { connection, reference: randomUUID(), delivery: {}, queue: Promise.resolve() });
+    this.reconfigure(options.workspaces);
+  }
+
+  reconfigure(workspaces: SlackWebWorkspace[]): void {
+    const previous = new Map(this.entries);
+    const ids = new Set(workspaces.map(workspace => workspace.teamId));
+    if (ids.has('') || ids.size !== workspaces.length) throw new Error('Duplicate or missing web workspace identity');
+    this.entries.clear();
+    for (const connection of workspaces) {
+      const entry = previous.get(connection.teamId);
+      this.entries.set(connection.teamId, entry?.connection === connection ? entry :
+        { connection, reference: randomUUID(), delivery: {}, queue: Promise.resolve() });
     }
   }
 
@@ -114,15 +123,15 @@ export class SlackWebDelivery {
     if (entry.issue === issue || (entry.issue && issue === 'unavailable')) return;
     entry.issue = issue;
     logger.warn('[slack-web] Workspace delivery unavailable', { connectionRef: entry.reference, reason: issue });
-    this.emitConnectionIssueChange();
+    this.emitConnectionIssueChange(entry);
     if (issue === 'reauthentication-required') {
       try { this.options.onReauthenticationRequired?.(entry.connection.teamId); }
       catch { logger.warn('[slack-web] Could not dispatch reauthentication notification'); }
     }
   }
 
-  private emitConnectionIssueChange(): void {
-    try { this.options.onConnectionIssueChanged?.(); }
+  private emitConnectionIssueChange(entry: Entry): void {
+    try { this.options.onConnectionIssueChanged?.(entry.connection.teamId, entry.issue); }
     catch { logger.warn('[slack-web] Could not dispatch connection health change'); }
   }
 
@@ -145,7 +154,7 @@ export class SlackWebDelivery {
     if (!result) return null;
     if (entry.issue && (force || entry.issue === 'unavailable')) {
       entry.issue = undefined;
-      this.emitConnectionIssueChange();
+      this.emitConnectionIssueChange(entry);
     }
     return result.value;
   }

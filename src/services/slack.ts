@@ -23,7 +23,7 @@ type OperationState = {
 };
 const operationStorage = new AsyncLocalStorage<OperationState>();
 import { logger } from '../utils/logger';
-import type { WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
+import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
 
 export interface SlackProfile {
   status_emoji: string;
@@ -79,7 +79,16 @@ export class SlackService {
   }
 
   configureWebDelivery(workspaces: SlackWebWorkspace[], canChangeProfile: (profile: SlackProfile) => boolean,
-    onReauthenticationRequired?: (teamId: string) => void, onConnectionIssueChanged?: () => void): void {
+    onReauthenticationRequired?: (teamId: string) => void,
+    onConnectionIssueChanged?: (teamId: string, issue?: WorkspaceConnectionIssue) => void): void {
+    if (!workspaces.length) {
+      this.webDelivery = undefined;
+      return;
+    }
+    if (this.webDelivery) {
+      this.webDelivery.reconfigure(workspaces);
+      return;
+    }
     this.webDelivery = new SlackWebDelivery({ workspaces, canChangeProfile, onReauthenticationRequired, onConnectionIssueChanged,
       onResult: (reference, delivery, delivered) => {
         const state = this.currentOperation();

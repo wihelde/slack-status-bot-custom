@@ -15,7 +15,7 @@ import { SourceArbitrationEngine } from './services/sources/sourceArbitrationEng
 import { SourceRegistry, type SubscribeMusicPlaybackChanges } from './services/sources/sourceRegistry';
 import { RuntimeOrchestrator } from './services/runtimeOrchestrator';
 import type { AppStatusChangedEvent } from './contracts/ipc';
-import type { WorkspaceStatusSnapshot } from './contracts/appSnapshot';
+import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from './contracts/appSnapshot';
 import { logger } from './utils/logger';
 import path from 'path';
 
@@ -31,6 +31,7 @@ export interface DaemonConfig {
   onWorkspaceDeliveryChanged?: () => void;
   webWorkspaceConnections?: SlackWebWorkspace[];
   onWorkspaceReauthenticationRequired?: (teamId: string) => void;
+  onWebWorkspaceIssueChanged?: (teamId: string, issue?: WorkspaceConnectionIssue) => void;
   workspaceConnections?: Pick<WorkspaceStatusSnapshot, 'teamId' | 'teamName' | 'userName'>[];
 }
 
@@ -63,7 +64,8 @@ export class SlackStatusBotDaemon {
     if (config.webWorkspaceConnections?.length) {
       this.checkWorkspaceModes(this.workspaceConnections);
       this.slackService.configureWebDelivery(config.webWorkspaceConnections,
-        profile => this.statusManager.canChangeWebProfile(profile), config.onWorkspaceReauthenticationRequired, config.onWorkspaceDeliveryChanged);
+        profile => this.statusManager.canChangeWebProfile(profile), config.onWorkspaceReauthenticationRequired,
+        config.onWebWorkspaceIssueChanged ?? config.onWorkspaceDeliveryChanged);
     }
     this.sourceRegistry = new SourceRegistry(config.telemetry, config.sourceCommandRunner);
     this.sourceArbitrationEngine = new SourceArbitrationEngine();
@@ -198,6 +200,17 @@ export class SlackStatusBotDaemon {
 
   async updateConnections(tokens: string[], connections: DaemonConfig['workspaceConnections'] = []): Promise<void> {
     return this.runStatusOperation(() => this.performConnectionUpdate(tokens, connections));
+  }
+
+  async updateWebConnections(workspaces: SlackWebWorkspace[]): Promise<void> {
+    await this.runStatusOperation(async () => {
+      if (workspaces.some(web => this.workspaceConnections.some(api => api.teamId === web.teamId))) {
+        throw new Error('Each Slack workspace can use only one delivery mode');
+      }
+      this.slackService.configureWebDelivery(workspaces, profile => this.statusManager.canChangeWebProfile(profile),
+        this.config.onWorkspaceReauthenticationRequired, this.config.onWebWorkspaceIssueChanged ?? this.config.onWorkspaceDeliveryChanged);
+      this.config.webWorkspaceConnections = workspaces;
+    });
   }
 
   private async performConnectionUpdate(tokens: string[], connections: NonNullable<DaemonConfig['workspaceConnections']>): Promise<void> {

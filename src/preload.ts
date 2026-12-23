@@ -10,6 +10,7 @@ const electronAPI: ElectronAPI = {
   getTokens: () => ipcRenderer.invoke(IPC_CHANNELS.getTokens),
   openSetupLink: link => ipcRenderer.invoke(IPC_CHANNELS.openSetupLink, link),
   reconnectWorkspace: teamId => ipcRenderer.invoke(IPC_CHANNELS.reconnectWorkspace, teamId),
+  connectWebWorkspace: address => ipcRenderer.invoke(IPC_CHANNELS.connectWebWorkspace, address),
   removeWorkspace: teamId => ipcRenderer.invoke(IPC_CHANNELS.removeWorkspace, teamId),
   deleteTokens: () => ipcRenderer.invoke(IPC_CHANNELS.deleteTokens),
   getAppSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.getAppSnapshot),

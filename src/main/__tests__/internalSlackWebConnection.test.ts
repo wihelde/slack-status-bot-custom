@@ -108,6 +108,22 @@ it('verifies a submitted pause in a fresh Slack window when the command menu is 
   }]);
 });
 
+it('finds the own DM before requesting the normal duration for a configured web workspace', async () => {
+  const discovery = browser('https://app.slack.com/client/TBLOGGER/dms', { kind: 'ok', conversationId: 'DSELF' });
+  const command = browser('https://app.slack.com/client/TBLOGGER/DSELF', { kind: 'ok', enabled: true });
+  const createWindow = vi.fn().mockReturnValueOnce(discovery.window).mockReturnValueOnce(command.window);
+  const connection = createInternalSlackWebConnection({
+    teamId: 'TBLOGGER', teamName: 'Blog', partition: 'persist:slack-web-blog.slack.com',
+  }, { createWindow });
+
+  expect(await connection.workspace.transport.setDnd({ kind: 'enable', minutes: 1440 }))
+    .toEqual({ kind: 'ok', teamId: 'TBLOGGER', value: undefined });
+  expect(command.contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://app.slack.com/client/TBLOGGER/DSELF');
+  expect(command.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledExactlyOnceWith(1001, [{
+    code: expect.stringContaining('{"teamId":"TBLOGGER","conversationId":"DSELF","minutes":1440}'),
+  }]);
+});
+
 it('opens the Slack login explicitly and returns control when the operator closes it', async () => {
   const testBrowser = browser('https://bloggerbutze.slack.com/', undefined);
   const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });

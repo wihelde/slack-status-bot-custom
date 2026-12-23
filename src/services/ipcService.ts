@@ -263,6 +263,14 @@ export class IPCService {
     return result.success ? null : result.error || 'Could not reconnect workspace';
   }
 
+  static async connectWebWorkspace(address: string): Promise<boolean> {
+    const api = this.getElectronAPI();
+    if (!api?.connectWebWorkspace) throw new Error('Slack web setup is unavailable');
+    const result = await api.connectWebWorkspace(address);
+    if (!result.success) throw new Error(result.error || 'Could not connect Slack in the browser');
+    return result.data === true;
+  }
+
   static async removeWorkspace(teamId: string): Promise<string | null> {
     const api = this.getElectronAPI();
     if (!api) return 'Desktop app unavailable';

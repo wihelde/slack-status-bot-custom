@@ -188,7 +188,8 @@ const Dashboard: React.FC = () => {
                         ? matchesCurrent
                           ? 'Same status'
                           : <><span>{profile.status_text || 'No status'}</span>{profile.status_emoji && <span className="workspace-emoji">{profile.status_emoji}</span>}</>
-                        : 'Unavailable'}
+                        : workspace.connectionIssue === 'reauthentication-required' ? 'Reconnect in Settings'
+                          : workspace.connectionIssue && workspace.connectionIssue !== 'unavailable' ? 'Delivery paused' : 'Unavailable'}
                     </span>
                     <span className="workspace-delivery">
                       {workspace.delivery.profile && <span>Profile {workspace.delivery.profile}</span>}

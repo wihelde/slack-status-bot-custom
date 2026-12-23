@@ -7,6 +7,7 @@ import type { ElectronAPI, TokensPayload } from '../../contracts/ipc';
 describe('Slack Workspace settings', () => {
   const getTokens = vi.fn<() => Promise<{ success: true; data: TokensPayload }>>();
   const openSetupLink = vi.fn(async (_link: string) => ({ success: true as const }));
+  const connectWebWorkspace = vi.fn<(address: string) => Promise<{ success: true; data: boolean }>>();
   const removeWorkspace = vi.fn(async (_teamId: string) => ({ success: true as const }));
 
   beforeEach(() => {
@@ -14,6 +15,7 @@ describe('Slack Workspace settings', () => {
     window.electronAPI = {
       getTokens,
       openSetupLink,
+      connectWebWorkspace,
       removeWorkspace,
       onAppSnapshotChanged: () => () => {},
       getMeetingDnd: async () => ({ success: true, data: false }),
@@ -60,9 +62,18 @@ describe('Slack Workspace settings', () => {
     } });
     render(<Settings />);
 
-    fireEvent.click(await screen.findByText('Create Setup Link'));
+    const create = await screen.findByRole('button', { name: 'Create Setup Link' });
+    expect(create.closest('p')).toHaveTextContent('If you manage the Slack app, select Create Setup Link.');
+    expect(screen.queryByRole('textbox', { name: 'Slack Client ID' })).not.toBeInTheDocument();
+    fireEvent.click(create);
+    expect(create).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByLabelText('Slack Client ID').compareDocumentPosition(screen.getByLabelText('Setup Link')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole('link', { name: 'Your Apps in Slack' })).toHaveAttribute('href', 'https://api.slack.com/apps');
+    expect(screen.getByLabelText('Slack Client ID')).toHaveAccessibleDescription(/Basic Information → App Credentials/);
+    expect(screen.getByLabelText('Workspace ID (optional)')).toHaveAccessibleDescription(/starting with T after \/client\//);
     fireEvent.change(screen.getByLabelText('Slack Client ID'), { target: { value: '123.456' } });
-    fireEvent.change(screen.getByLabelText('Workspace ID'), { target: { value: 'T-ALPHA' } });
+    fireEvent.change(screen.getByLabelText('Workspace ID (optional)'), { target: { value: 'T-ALPHA' } });
     fireEvent.click(screen.getByText('Generate link'));
     const link = screen.getByLabelText('Generated Setup Link') as HTMLInputElement;
     expect(link.value).toBe('slack-status-bot://connect?client_id=123.456&team_id=T-ALPHA');
@@ -74,15 +85,46 @@ describe('Slack Workspace settings', () => {
     await waitFor(() => expect(screen.getByLabelText('Setup Link')).toHaveValue(''));
   });
 
+  it('keeps API setup available while adding an independent web workspace', async () => {
+    const api = { teamId: 'TAPI', teamName: 'Existing', state: 'connected' as const, userId: 'U1', userName: 'Alice' };
+    const payload = { tokens: [], count: 1, connectionError: null, oauthMessage: null, connections: [api] };
+    getTokens.mockResolvedValue({ success: true, data: payload });
+    connectWebWorkspace.mockResolvedValueOnce({ success: true, data: false }).mockImplementationOnce(async () => {
+      getTokens.mockResolvedValue({ success: true, data: {
+        ...payload, count: 2, connections: [...payload.connections, {
+          teamId: 'TWEB', teamName: 'Browser', state: 'connected', userId: 'U1', userName: 'Alice',
+          canReconnect: true, mode: 'web',
+        }],
+      } });
+      return { success: true, data: true };
+    });
+    render(<Settings />);
+    const address = await screen.findByLabelText('Slack workspace address');
+    expect(screen.getByText('Choose one connection method per workspace.')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Slack app' })).getByLabelText('Setup Link')).toBeInTheDocument();
+    expect(within(screen.getByRole('form', { name: 'Slack web' })).getByLabelText('Slack workspace address')).toBe(address);
+    fireEvent.change(address, { target: { value: 'browser.slack.com' } });
+    const connect = screen.getByRole('button', { name: 'Connect with Slack web' });
+    fireEvent.click(connect);
+    await waitFor(() => expect(connect).toBeEnabled());
+    expect(address).toHaveValue('browser.slack.com');
+    fireEvent.click(connect);
+    expect(await screen.findByText('Browser')).toBeInTheDocument();
+    expect(screen.getByText('Existing')).toBeInTheDocument();
+    expect(screen.getByLabelText('Setup Link')).toBeInTheDocument();
+    expect(connectWebWorkspace).toHaveBeenLastCalledWith('browser.slack.com');
+    expect(openSetupLink).not.toHaveBeenCalled();
+  });
+
   it('rejects a Slack App ID entered as the workspace ID', async () => {
     getTokens.mockResolvedValue({ success: true, data: {
       tokens: [], count: 0, connectionError: null, oauthMessage: null, connections: [],
     } });
     render(<Settings />);
 
-    fireEvent.click(await screen.findByText('Create Setup Link'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Setup Link' }));
     fireEvent.change(screen.getByLabelText('Slack Client ID'), { target: { value: '123.456' } });
-    fireEvent.change(screen.getByLabelText('Workspace ID'), { target: { value: 'A0C4A9QNWAX' } });
+    fireEvent.change(screen.getByLabelText('Workspace ID (optional)'), { target: { value: 'A0C4A9QNWAX' } });
     fireEvent.click(screen.getByText('Generate link'));
 
     expect(screen.getByText('Workspace ID must start with T; A identifies a Slack app')).toBeInTheDocument();

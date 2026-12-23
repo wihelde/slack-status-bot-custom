@@ -50,6 +50,7 @@ export interface MainIpcDependencies {
   getWorkspaceConnectionError?: () => string | null;
   getOAuthMessage?: () => string | null;
   openSetupLink?: (link: string) => Promise<void>;
+  connectWebWorkspace?: (address: string) => Promise<boolean>;
   reconnectWorkspace?: (teamId: string) => Promise<void>;
   removeWorkspace?: (teamId: string) => Promise<void>;
   refreshConfig: () => HostConfig;
@@ -185,6 +186,10 @@ export function registerSetupIpcHandlers(
       if (typeof link !== 'string' || !dependencies.openSetupLink) throw new Error('Invalid Setup Link');
       await dependencies.openSetupLink(link);
       return { success: true };
+    },
+    [IPC_CHANNELS.connectWebWorkspace]: async address => {
+      if (typeof address !== 'string' || !dependencies.connectWebWorkspace) throw new Error('Slack web setup is unavailable');
+      return { success: true, data: await dependencies.connectWebWorkspace(address) };
     },
     [IPC_CHANNELS.reconnectWorkspace]: async teamId => {
       if (typeof teamId !== 'string' || !dependencies.reconnectWorkspace) throw new Error('Invalid workspace');

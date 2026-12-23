@@ -360,8 +360,7 @@
 }
 
 .settings .secondary-action,
-:where(.settings) .slack-config .subtle-action,
-:where(.settings) .slack-config .setup-link-toggle {
+:where(.settings) .slack-config .subtle-action {
   min-height: 34px;
   padding: 7px 11px;
   border-radius: 7px;
@@ -412,8 +411,35 @@
   font-size: 13px;
 }
 
-:where(.settings) .slack-config .setup-link-section {
+:where(.settings) .slack-config .connection-method-intro,
+:where(.settings) .slack-config .connection-method-description {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+:where(.settings) .slack-config .connection-method-intro {
+  margin: 0 0 16px;
+}
+
+:where(.settings) .slack-config .connection-method {
+  min-width: 0;
   margin: 0;
+}
+
+:where(.settings) .slack-config .connection-method + .connection-method {
+  margin-top: 32px;
+}
+
+:where(.settings) .slack-config .connection-method h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+:where(.settings) .slack-config .connection-method-description {
+  margin: 0 0 8px;
 }
 
 :where(.settings) .slack-config .setup-link-controls .input-field {
@@ -459,32 +485,34 @@
 }
 
 :where(.settings) .slack-config .setup-link-toggle {
-  align-self: flex-start;
-  margin-top: 8px;
-  padding-left: 0;
-  padding-right: 0;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 :where(.settings) .slack-config .setup-link-toggle:hover {
-  color: var(--link);
-  text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 
 :where(.settings) .slack-config .setup-link-generator {
-  padding-top: 10px;
+  padding: 4px 0 12px;
 }
 
 :where(.settings) .slack-config .setup-link-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  margin-bottom: 12px;
 }
 
 :where(.settings) .slack-config .setup-link-generator .help-text {
-  margin: 10px 0;
+  margin: 8px 0 0;
   line-height: 1.5;
 }
 
@@ -497,6 +525,7 @@
 }
 
 :where(.settings) .slack-config button:focus-visible,
+:where(.settings) .slack-config a:focus-visible,
 :where(.settings) .slack-config .input-field:focus-visible {
   outline: 2px solid var(--accent-fill);
   outline-offset: 2px;

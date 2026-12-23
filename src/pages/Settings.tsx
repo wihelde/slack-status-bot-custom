@@ -12,10 +12,14 @@ import { applyThemePreference, readThemePreference, ThemePreference } from '../t
 const Settings: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'workspaces' | 'automation' | 'logs'>('workspaces');
   const [setupLink, setSetupLink] = useState('');
+  const [webAddress, setWebAddress] = useState('');
+  const [webConnecting, setWebConnecting] = useState(false);
+  const [webError, setWebError] = useState('');
   const [clientId, setClientId] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
   const [generatedLink, setGeneratedLink] = useState('');
   const [showLinkGenerator, setShowLinkGenerator] = useState(false);
+  const [linkGeneratorError, setLinkGeneratorError] = useState('');
   const [oauthMessage, setOAuthMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
@@ -105,8 +109,26 @@ const Settings: React.FC = () => {
       setError('');
       const result = await IPCService.reconnectWorkspace(teamId);
       if (result) setError(result);
+      else await loadConfig();
     } catch {
       setError('Could not reconnect workspace');
+    }
+  };
+
+  const handleConnectWeb = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError('');
+    setWebError('');
+    setWebConnecting(true);
+    try {
+      if (await IPCService.connectWebWorkspace(webAddress.trim())) {
+        setWebAddress('');
+        await loadConfig();
+      }
+    } catch (error) {
+      setWebError(error instanceof Error ? error.message : 'Could not connect Slack in the browser');
+    } finally {
+      setWebConnecting(false);
     }
   };
 
@@ -123,12 +145,12 @@ const Settings: React.FC = () => {
 
   const handleGenerateLink = () => {
     try {
-      setError('');
+      setLinkGeneratorError('');
       setGeneratedLink(buildSetupLink({ clientId: clientId.trim(), expectedTeamId: workspaceId.trim() || undefined }));
       void IPCService.observe({ kind: 'setup', outcome: 'accepted', reason: 'valid_link' });
     } catch (err) {
       void IPCService.observe({ kind: 'setup', outcome: 'rejected', reason: 'invalid_registration' });
-      setError(err instanceof Error ? err.message : 'Invalid Slack registration');
+      setLinkGeneratorError(err instanceof Error ? err.message : 'Invalid Slack registration');
     }
   };
 
@@ -280,12 +302,13 @@ const Settings: React.FC = () => {
                           ? 'Previous connection'
                           : connection.teamName || connection.teamId || 'Unknown workspace'}</div>
                         <div className="workspace-meta">
+                          <span>{connection.mode === 'web' ? 'Web' : 'Slack app'}</span>
                           {connection.userName && <span>{connection.userName}</span>}
                           <span className={connection.state === 'auth-required' || connection.state === 'invalid' ||
-                            connection.refreshIssue === 'temporary'
+                            connection.refreshIssue === 'temporary' || connection.deliveryPaused
                             ? 'workspace-state needs-attention'
                             : 'workspace-state'}>
-                            {connection.state === 'connected'
+                            {connection.deliveryPaused && connection.state === 'connected' ? 'Delivery paused' : connection.state === 'connected'
                               ? connection.refreshIssue === 'temporary'
                                 ? 'Connection retrying'
                                 : connection.canReconnect
@@ -333,7 +356,47 @@ const Settings: React.FC = () => {
           </div>
         )}
         
-        <div className="form-group setup-link-section">
+        <p className="connection-method-intro">Choose one connection method per workspace.</p>
+        <section className="form-group connection-method" aria-labelledby="slack-app-method">
+          <h3 id="slack-app-method">Slack app</h3>
+          <p className="connection-method-description">
+            Use a Setup Link from your Slack app administrator. If you manage the Slack app, select{' '}
+            <button type="button" className="setup-link-toggle" aria-expanded={showLinkGenerator}
+              aria-controls="setup-link-generator" onClick={() => setShowLinkGenerator(value => !value)}>Create Setup Link</button>.
+          </p>
+          <div id="setup-link-generator" className="setup-link-generator" hidden={!showLinkGenerator}>
+            <div className="setup-link-fields">
+              <div>
+                <label htmlFor="client-id">Slack Client ID</label>
+                <input id="client-id" className="input-field" value={clientId} aria-describedby="client-id-help"
+                  onChange={event => setClientId(event.target.value)} />
+                <small className="help-text" id="client-id-help">
+                  Open <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer">Your Apps in Slack</a>,
+                  select your app, then look under <strong>Basic Information → App Credentials</strong>.
+                </small>
+              </div>
+              <div>
+                <label htmlFor="workspace-id">Workspace ID (optional)</label>
+                <input id="workspace-id" className="input-field" value={workspaceId} aria-describedby="workspace-id-help"
+                  onChange={event => setWorkspaceId(event.target.value)} placeholder="TXXXXXXX" />
+                <small className="help-text" id="workspace-id-help">
+                  Open your workspace in a browser and copy the ID starting with <code>T</code> after <code>/client/</code>.
+                  This limits the link to that workspace. <a href="https://slack.com/help/articles/221769328-Locate-your-Slack-URL-or-ID"
+                    target="_blank" rel="noreferrer">Find your Slack ID</a>.
+                </small>
+              </div>
+            </div>
+            <button className="secondary-action" onClick={handleGenerateLink}>Generate link</button>
+            {linkGeneratorError && <div className="error-message" role="alert">{linkGeneratorError}</div>}
+            {generatedLink && <div className="setup-link-output">
+              <label htmlFor="generated-setup-link">Generated Setup Link</label>
+              <div className="setup-link-controls">
+                <input id="generated-setup-link" className="input-field" readOnly value={generatedLink} />
+                <button className="secondary-action" onClick={() => void navigator.clipboard.writeText(generatedLink)
+                  .catch(() => setLinkGeneratorError('Copy failed; select the link above instead'))}>Copy link</button>
+              </div>
+            </div>}
+          </div>
           <label htmlFor="setup-link">Setup Link</label>
           <div className="setup-link-controls">
             <input id="setup-link" className="input-field" value={setupLink}
@@ -342,38 +405,23 @@ const Settings: React.FC = () => {
             <button className="save-btn" disabled={!setupLink.trim()}
               onClick={() => void handleOpenSetupLink()}>Connect workspace</button>
           </div>
-          {error && <div className="error-message">{error}</div>}
+          {error && <div className="error-message" role="alert">{error}</div>}
           {saved && <div className="success-message">✓ Connections updated</div>}
-          <button className="setup-link-toggle" aria-expanded={showLinkGenerator}
-            onClick={() => setShowLinkGenerator(value => !value)}>Create Setup Link</button>
-          {showLinkGenerator && <div className="setup-link-generator">
-            <div className="setup-link-fields">
-              <div>
-                <label htmlFor="client-id">Slack Client ID</label>
-                <input id="client-id" className="input-field" value={clientId}
-                  onChange={event => setClientId(event.target.value)} />
-              </div>
-              <div>
-                <label htmlFor="workspace-id">Workspace ID</label>
-                <input id="workspace-id" className="input-field" value={workspaceId}
-                  onChange={event => setWorkspaceId(event.target.value)} placeholder="Optional · starts with T" />
-              </div>
-            </div>
-            <small className="help-text">In the Slack app, enable PKCE, add redirect URL
-              <code> slack-status-bot://oauth</code>, and grant user scopes
-              <code> users.profile:read, users.profile:write, users:write, dnd:write</code>.
-              The Workspace ID restricts this link to one workspace.</small>
-            <button className="secondary-action" onClick={handleGenerateLink}>Generate link</button>
-            {generatedLink && <div className="setup-link-output">
-              <label htmlFor="generated-setup-link">Generated Setup Link</label>
-              <div className="setup-link-controls">
-                <input id="generated-setup-link" className="input-field" readOnly value={generatedLink} />
-                <button className="secondary-action" onClick={() => void navigator.clipboard.writeText(generatedLink)
-                  .catch(() => setError('Copy failed; select the link above instead'))}>Copy link</button>
-              </div>
-            </div>}
-          </div>}
-        </div>
+        </section>
+        <form className="form-group connection-method" aria-labelledby="slack-web-method" onSubmit={handleConnectWeb}>
+          <h3 id="slack-web-method">Slack web</h3>
+          <p className="connection-method-description">Use your workspace address and sign in with your Slack account.</p>
+          <label htmlFor="slack-web-address">Slack workspace address</label>
+          <div className="setup-link-controls">
+            <input id="slack-web-address" className="input-field" value={webAddress}
+              onChange={event => setWebAddress(event.target.value)} placeholder="workspace.slack.com"
+              autoCapitalize="none" spellCheck={false} disabled={webConnecting} />
+            <button type="submit" className="secondary-action" disabled={!webAddress.trim() || webConnecting}>
+              {webConnecting ? 'Waiting for Slack sign-in…' : 'Connect with Slack web'}
+            </button>
+          </div>
+          {webError && <div className="error-message" role="alert">{webError}</div>}
+        </form>
       </div>
       </>
       )}

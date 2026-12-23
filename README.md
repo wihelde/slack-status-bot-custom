@@ -108,7 +108,13 @@ Settings are stored in:
 
 Slack connections are stored separately in `workspace-connections.json` in the same directory. Access and refresh tokens are encrypted using macOS secure storage; they are not shown as plain text in the settings file. Existing tokens in `config.json` are migrated automatically.
 
-### Connect a Slack workspace
+### Connect a workspace with Slack web
+
+Open **Settings → Workspaces**, enter your workspace address such as `workspace.slack.com`, and select **Connect with Slack web**. Sign in to Slack in the app window. After Slack opens the verified workspace and the app can read your profile, the sign-in window closes automatically.
+
+Each web connection uses a separate browser session saved on the device. If Slack requires a new sign-in, choose **Reconnect** next to that workspace. Other workspaces continue using their existing connections. To change the connection method for a workspace, remove its existing connection and add it again using the desired method.
+
+### Connect a workspace with a Slack app
 
 An administrator sets up a private Slack app for each workspace. Users only need the Setup Link; they do not need the Slack Client ID or a Client Secret.
 

@@ -36,6 +36,7 @@ export const IPC_CHANNELS = {
   completeFirstRun: 'complete-first-run',
   getSetupSnapshot: 'get-setup-snapshot',
   openSetupLink: 'open-setup-link',
+  connectWebWorkspace: 'connect-web-workspace',
   reconnectWorkspace: 'reconnect-workspace',
   removeWorkspace: 'remove-workspace',
 } as const;
@@ -84,6 +85,7 @@ export interface TokensPayload {
 }
 
 export interface WorkspaceConnectionSummary {
+  mode?: 'api' | 'web';
   teamId: string | null;
   teamName: string | null;
   userId: string | null;
@@ -91,6 +93,7 @@ export interface WorkspaceConnectionSummary {
   state: 'connected' | 'unverified' | 'invalid' | 'auth-required';
   canReconnect?: boolean;
   refreshIssue?: 'temporary';
+  deliveryPaused?: boolean;
 }
 
 export interface AutoLaunchStatusPayload {
@@ -131,6 +134,7 @@ export interface ElectronAPI {
   getAutoLaunch: () => Promise<IpcResult<AutoLaunchStatusPayload>>;
   completeFirstRun: () => Promise<IpcResult>;
   openSetupLink: (link: string) => Promise<IpcResult>;
+  connectWebWorkspace: (address: string) => Promise<IpcResult<boolean>>;
   reconnectWorkspace: (teamId: string) => Promise<IpcResult>;
   removeWorkspace: (teamId: string) => Promise<IpcResult>;
 }
