@@ -44,7 +44,13 @@ export async function slackWebDndPage(request: SlackWebDndRequest): Promise<Slac
     if (location.origin !== 'https://app.slack.com' || !activeTeam()) return { kind: 'reauthentication-required' };
     return ready() ? { kind: 'unrecognized-ui', stage } : { kind: 'workspace-mismatch' };
   };
-  const resume = () => menuItem(/^Resume notifications$/i);
+  const resume = () => find('[role="menuitem"],[role="menuitemradio"]', element => {
+    const label = name(element);
+    // Slack appends the currently scheduled end time on a separate line.
+    return /^Resume notifications$/i.test(label) ||
+      (element.getAttribute('data-qa') === 'menu_item_button' &&
+        /^Resume notifications[ \t]*\r?\n[ \t]*Paused until[ \t]+\S[^\r\n]*$/i.test(label));
+  });
   const custom = () => find('[role="menuitem"][data-qa="snooze_btn_custom"]', () => true) || menuItem(/^Custom(?:…|\.\.\.)?$/i);
   const readMenu = () => resume() ? { enabled: true } : custom() ? { enabled: false } : undefined;
   async function openNotifications() {

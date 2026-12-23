@@ -21,7 +21,7 @@ it('leaves notifications untouched when the Slack web session is on a different 
   expect(onClick).not.toHaveBeenCalled();
 });
 
-function renderWorkspace(paused: boolean, delayMs = 0) {
+function renderWorkspace(paused: boolean, delayMs = 0, pauseDeadline?: string) {
   vi.stubGlobal('location', new URL(`https://app.slack.com/client/${teamId}`));
   document.body.innerHTML = '<button aria-label="User: Local user"></button>';
   const profile = document.querySelector('button')!;
@@ -36,11 +36,12 @@ function renderWorkspace(paused: boolean, delayMs = 0) {
     function openNotifications() {
       if (menu.querySelector('[aria-label="Notification options"]')) return;
       menu.insertAdjacentHTML('beforeend', `<div role="menu" aria-label="Notification options">
-        ${isPaused ? '<button role="menuitem">Resume notifications</button>' : ''}
+        ${isPaused ? `<button role="menuitem" data-qa="menu_item_button">Resume notifications${pauseDeadline ? `\n<span>Paused until ${pauseDeadline}</span>` : ''}</button>` : ''}
         <button role="menuitem" data-qa="snooze_btn_custom">Custom…</button>
       </div>`);
       menu.querySelector('[aria-label="Notification options"]')!.addEventListener('click', event => {
-        switch ((event.target as HTMLElement).textContent) {
+        const label = (event.target as HTMLElement).closest('button')?.textContent?.split('\n')[0];
+        switch (label) {
           case 'Resume notifications':
             onResume();
             const resume = () => { isPaused = false; menu.remove(); };
@@ -143,6 +144,16 @@ it('does not save a pause if the web control cannot represent the original deadl
 it('waits for Slack to confirm a resume that completes asynchronously', async () => {
   const { onResume } = renderWorkspace(true, 5);
 
+  await expect(slackWebDndPage({ teamId, operation: 'disable', waitMs: 200 }))
+    .resolves.toEqual({ kind: 'ok', enabled: false });
+  expect(onResume).toHaveBeenCalledOnce();
+});
+
+it('sees and resumes a pause whose menu item includes its deadline', async () => {
+  const { onResume } = renderWorkspace(true, 0, '4:09 PM');
+
+  await expect(slackWebDndPage({ teamId, operation: 'read', waitMs: 200 }))
+    .resolves.toEqual({ kind: 'ok', enabled: true });
   await expect(slackWebDndPage({ teamId, operation: 'disable', waitMs: 200 }))
     .resolves.toEqual({ kind: 'ok', enabled: false });
   expect(onResume).toHaveBeenCalledOnce();
