@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.4.3] - 2026-12-23
+
+## Fixed
+
+- selecting Online now updates Slack from already-active music and meeting sources without waiting for a track change or a new meeting
+
 ## [2.4.2] - 2026-12-19
 
 ## Fixed

@@ -221,7 +221,12 @@ export class SlackStatusBotDaemon {
    * Go online
    */
   async goOnline(entryPoint: EntryPoint = 'unknown'): Promise<boolean> {
-    return this.runManualOperation('online', entryPoint, () => this.statusManager.goOnline());
+    return this.runManualOperation('online', entryPoint, async () => {
+      const success = await this.statusManager.goOnline();
+      // Reconsider sources observed before Online, even when the current track has not changed.
+      if (success) this.sourceArbitrationEngine.resetTrackingState(this.sourceRegistry.getSourceNames());
+      return success;
+    });
   }
 
   /**
