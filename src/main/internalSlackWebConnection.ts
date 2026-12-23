@@ -1,0 +1,206 @@
+import { lstatSync, realpathSync } from 'node:fs';
+import type { SlackWebResult, SlackWebWorkspace } from '../services/slackWebDelivery';
+import type { WebStatusProfile } from './webStatusPage';
+import { webStatusPage } from './webStatusPage';
+import { slackWebPresencePage } from './slackWebPresencePage';
+import { slackWebDndPage } from './slackWebDndPage';
+import { slackWebDndCommandPage } from './slackWebDndCommandPage';
+
+const workspaceUrl = 'https://bloggerbutze.slack.com/';
+const slackAppOrigin = 'https://app.slack.com';
+const profileDirectory = '/private/tmp/ssb-web-prototype-profile';
+const partition = 'persist:slack-web-prototype-bloggerbutze';
+
+interface SlackWebTestConfig {
+  teamId: string;
+  conversationId: string;
+  profileDirectory: string;
+}
+
+/** Enable the live-test connection only in a local development build and the private prototype profile. */
+export function getInternalSlackWebTestConfig(env: NodeJS.ProcessEnv, packaged: boolean): SlackWebTestConfig | undefined {
+  const teamId = env.SLACK_STATUS_BOT_WEB_TEST_TEAM_ID;
+  const conversationId = env.SLACK_STATUS_BOT_WEB_TEST_SELF_DM_ID;
+  if (packaged || env.NODE_ENV !== 'development' || (!teamId && !conversationId)) return;
+  if (!teamId || !/^T[A-Z0-9]+$/.test(teamId) || !conversationId || !/^D[A-Z0-9]+$/.test(conversationId)) {
+    throw new Error('The Slack web test requires both a valid workspace ID and an explicit self-DM ID');
+  }
+  if (env.SLACK_STATUS_BOT_USER_DATA_DIR !== profileDirectory) {
+    throw new Error('The Slack web test requires its dedicated prototype profile');
+  }
+  const profile = lstatSync(profileDirectory);
+  if (!profile.isDirectory() || realpathSync(profileDirectory) !== profileDirectory ||
+    profile.uid !== process.getuid?.() || (profile.mode & 0o077) !== 0) {
+    throw new Error('The Slack web test profile must be private and owned by the current user');
+  }
+  return { teamId, conversationId, profileDirectory };
+}
+
+export interface SlackWebTestWindowOptions {
+  show: boolean;
+  focusable: boolean;
+  skipTaskbar: boolean;
+  webPreferences: {
+    partition: string;
+    sandbox: true;
+    contextIsolation: true;
+    nodeIntegration: false;
+    backgroundThrottling: false;
+  };
+}
+
+interface SlackWebTestWindow {
+  on(event: 'show' | 'focus', callback: () => void): unknown;
+  once(event: 'closed', callback: () => void): unknown;
+  isVisible(): boolean;
+  isFocused(): boolean;
+  isDestroyed(): boolean;
+  destroy(): void;
+  webContents: {
+    loadURL(url: string): Promise<void>;
+    getURL(): string;
+    isLoadingMainFrame(): boolean;
+    executeJavaScriptInIsolatedWorld(world: number, scripts: { code: string }[]): Promise<unknown>;
+    on(event: 'will-navigate' | 'will-redirect', callback: (event: { preventDefault(): void }, url: string) => void): unknown;
+    setWindowOpenHandler(callback: (details: { url: string }) => { action: 'deny' }): void;
+  };
+}
+
+type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean };
+
+interface Dependencies {
+  createWindow(options: SlackWebTestWindowOptions): SlackWebTestWindow;
+}
+
+const unsignedSlackPage = (url: URL) => (url.hostname === 'slack.com' || url.hostname.endsWith('.slack.com')) &&
+  /(?:^|\/)signin(?:\/|$)/.test(url.pathname);
+const slackOrigin = (value: string): URL | undefined => {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && (url.hostname === 'slack.com' || url.hostname.endsWith('.slack.com'))) return url;
+  } catch { /* an unloaded browser has no URL */ }
+};
+
+async function bounded<T>(promise: Promise<T>, delay: number): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Slack browser operation timed out')), delay);
+    })]);
+  } finally { clearTimeout(timeout); }
+}
+
+function failed(kind: string): SlackWebResult<never> {
+  switch (kind) {
+    case 'workspace-mismatch': case 'reauthentication-required': case 'concurrent-status-change': case 'unrecognized-ui':
+    case 'unconfirmed': case 'unavailable': return { kind };
+    case 'readback-mismatch': return { kind: 'unconfirmed' };
+    default: return { kind: 'unrecognized-ui' };
+  }
+}
+
+/** Create a dedicated browser transport for one deliberately configured Slack workspace. */
+export function createInternalSlackWebConnection(config: SlackWebTestConfig, dependencies: Dependencies) {
+  const { teamId, conversationId } = config;
+  const clientPath = `/client/${teamId}`;
+  const selfPath = `${clientPath}/${conversationId}`;
+  let loginWindow: SlackWebTestWindow | undefined;
+
+  function open(show: boolean) {
+    const window = dependencies.createWindow({ show, focusable: show, skipTaskbar: !show,
+      webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+    const guard = (event: { preventDefault(): void }, url: string) => {
+      if (!slackOrigin(url)) event.preventDefault();
+    };
+    window.webContents.on('will-navigate', guard);
+    window.webContents.on('will-redirect', guard);
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      if (show && slackOrigin(url)) void window.webContents.loadURL(url).catch(() => undefined);
+      return { action: 'deny' };
+    });
+    return window;
+  }
+
+  function checkLocation(url: string, selfDm: boolean): string | undefined {
+    const page = slackOrigin(url);
+    if (!page) return 'unavailable';
+    if (unsignedSlackPage(page)) return 'reauthentication-required';
+    if (page.origin !== slackAppOrigin || (page.pathname !== clientPath && !page.pathname.startsWith(`${clientPath}/`))) return 'workspace-mismatch';
+    if (selfDm && page.pathname !== selfPath) return 'workspace-mismatch';
+  }
+
+  async function run<I>(action: (input: I) => Promise<PageResult>, input: I, selfDm = false): Promise<PageResult> {
+    if (loginWindow) return { kind: 'reauthentication-required' };
+    const window = open(false);
+    let activated = window.isVisible() || window.isFocused();
+    const markActivated = () => { activated = true; };
+    window.on('show', markActivated);
+    window.on('focus', markActivated);
+    const contents = window.webContents;
+    try {
+      try { await bounded(contents.loadURL(`${slackAppOrigin}${selfDm ? selfPath : clientPath}`), 20_000); }
+      catch (error) {
+        if (!/ERR_ABORTED/.test(String(error))) return { kind: checkLocation(contents.getURL(), selfDm) ?? 'unavailable' };
+        await bounded((async () => {
+          while (!window.isDestroyed() && contents.isLoadingMainFrame()) await new Promise(resolve => setTimeout(resolve, 125));
+        })(), 10_000);
+      }
+      const locationFailure = checkLocation(contents.getURL(), selfDm);
+      if (locationFailure) return { kind: locationFailure };
+      if (activated) return { kind: 'unavailable' };
+      const code = `(${action})(${JSON.stringify(input)})`;
+      const result = await bounded(contents.executeJavaScriptInIsolatedWorld(1001, [{ code }]), 45_000);
+      if (activated || window.isVisible() || window.isFocused()) return { kind: 'unavailable' };
+      const finalLocationFailure = checkLocation(contents.getURL(), selfDm);
+      if (finalLocationFailure) return { kind: finalLocationFailure };
+      return result && typeof result === 'object' && 'kind' in result && typeof result.kind === 'string'
+        ? result as PageResult : { kind: 'unrecognized-ui' };
+    } catch { return { kind: checkLocation(contents.getURL(), selfDm) ?? 'unavailable' }; }
+    finally { if (!window.isDestroyed()) window.destroy(); }
+  }
+
+  const verified = <T>(value: T): SlackWebResult<T> => ({ kind: 'ok', teamId, value });
+  const workspace: SlackWebWorkspace = {
+    teamId, teamName: 'bloggerbutze (web test)', userName: null,
+    transport: {
+      async readProfile() {
+        const result = await run(webStatusPage, { teamId, operation: 'read' });
+        return result.kind === 'ok' && result.profile ? verified(result.profile) : failed(result.kind);
+      },
+      async setProfile(profile, expected) {
+        const proposed = { ...profile, status_expiration: profile.status_expiration ?? 0 };
+        const previous = { ...expected, status_expiration: expected.status_expiration ?? 0 };
+        const result = await run(webStatusPage, !proposed.status_text && !proposed.status_emoji
+          ? { teamId, operation: 'clear', expected: previous }
+          : { teamId, operation: 'set', profile: proposed, expected: previous });
+        return result.kind === 'ok' ? verified(undefined) : failed(result.kind);
+      },
+      async setPresence(presence) {
+        const result = await run(slackWebPresencePage, { teamId, presence });
+        return result.kind === 'ok' && result.presence === presence ? verified(undefined) : failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
+      },
+      async setDnd(action) {
+        const result = action.kind === 'disable' ? await run(slackWebDndPage, { teamId, operation: 'disable' })
+          // Live verification is limited to the authorized short pause.
+          : await run(slackWebDndCommandPage, { teamId, conversationId, minutes: Math.min(action.minutes, 2) }, true);
+        return result.kind === 'ok' && result.enabled === (action.kind === 'enable')
+          ? verified(undefined) : failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
+      },
+    },
+  };
+
+  async function signIn() {
+    if (loginWindow) throw new Error('The Slack sign-in window is already open');
+    const window = loginWindow = open(true);
+    try {
+      const closed = new Promise<void>(resolve => window.once('closed', resolve));
+      await window.webContents.loadURL(workspaceUrl);
+      await closed;
+    } finally {
+      loginWindow = undefined;
+      if (!window.isDestroyed()) window.destroy();
+    }
+  }
+
+  return { workspace, signIn };
+}

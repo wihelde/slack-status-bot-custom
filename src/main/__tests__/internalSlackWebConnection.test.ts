@@ -1,0 +1,75 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createInternalSlackWebConnection, getInternalSlackWebTestConfig, type SlackWebTestWindowOptions } from '../internalSlackWebConnection';
+
+const identity = { teamId: 'TBLOGGER', conversationId: 'DSELF' };
+const profile = { status_text: 'On holiday', status_emoji: ':palm_tree:', status_expiration: 1840831200 };
+const connectionOptions = { ...identity, profileDirectory: '/private/tmp/ssb-web-prototype-profile' };
+
+function browser(finalUrl: string, result: unknown) {
+  const events = new EventEmitter();
+  const contents = Object.assign(new EventEmitter(), {
+    loadURL: vi.fn(async () => {}), getURL: () => finalUrl, isLoadingMainFrame: () => false,
+    executeJavaScriptInIsolatedWorld: vi.fn(async () => result), setWindowOpenHandler: vi.fn(),
+  });
+  const window = Object.assign(events, {
+    webContents: contents, destroy: vi.fn(), isDestroyed: () => false, isVisible: () => false, isFocused: () => false,
+  });
+  return { contents, window, createWindow: vi.fn((_options: SlackWebTestWindowOptions) => window) };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('internal Slack web workspace transport', () => {
+  it('reads a profile in the verified workspace without showing or keeping a browser window', async () => {
+    const testBrowser = browser('https://app.slack.com/client/TBLOGGER/CCHANNEL', { kind: 'ok', profile });
+    const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
+    expect(await connection.workspace.transport.readProfile()).toEqual({ kind: 'ok', teamId: identity.teamId, value: profile });
+    expect(testBrowser.createWindow).toHaveBeenCalledWith(expect.objectContaining({ show: false, focusable: false,
+      webPreferences: expect.objectContaining({ sandbox: true, contextIsolation: true, nodeIntegration: false,
+        partition: 'persist:slack-web-prototype-bloggerbutze' }) }));
+    expect(testBrowser.contents.loadURL).toHaveBeenCalledWith('https://app.slack.com/client/TBLOGGER');
+    expect(testBrowser.window.destroy).toHaveBeenCalledOnce();
+  });
+});
+
+it('requires the private profile for development and never enables the test in a package', () => {
+  const env = { NODE_ENV: 'development', SLACK_STATUS_BOT_WEB_TEST_TEAM_ID: 'TBLOGGER',
+    SLACK_STATUS_BOT_WEB_TEST_SELF_DM_ID: 'DSELF', SLACK_STATUS_BOT_USER_DATA_DIR: '/a/normal/slack-profile' };
+  expect(getInternalSlackWebTestConfig(env, true)).toBeUndefined();
+  expect(() => getInternalSlackWebTestConfig(env, false)).toThrow('dedicated prototype profile');
+});
+
+it('never runs a status action in a different workspace or turns a sign-in redirect into a visible window', async () => {
+  for (const [url, kind] of [
+    ['https://app.slack.com/client/TOTHER/CCHANNEL', 'workspace-mismatch'],
+    ['https://slack.com/signin', 'reauthentication-required'],
+  ]) {
+    const testBrowser = browser(url, { kind: 'ok', profile });
+    const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
+    expect(await connection.workspace.transport.readProfile()).toEqual({ kind });
+    expect(testBrowser.contents.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled();
+    expect(testBrowser.createWindow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ show: false }));
+    expect(testBrowser.window.destroy).toHaveBeenCalledOnce();
+  }
+});
+
+it('keeps the approved live DND pause short and delivers the command only to the configured DM', async () => {
+  const testBrowser = browser('https://app.slack.com/client/TBLOGGER/DSELF', { kind: 'ok', enabled: true });
+  const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
+  expect(await connection.workspace.transport.setDnd({ kind: 'enable', minutes: 1440 })).toEqual({ kind: 'ok', teamId: 'TBLOGGER', value: undefined });
+  expect(testBrowser.contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://app.slack.com/client/TBLOGGER/DSELF');
+  expect(testBrowser.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledExactlyOnceWith(1001, [{
+    code: expect.stringContaining('{"teamId":"TBLOGGER","conversationId":"DSELF","minutes":2}'),
+  }]);
+});
+
+it('opens the Slack login explicitly and returns control when the operator closes it', async () => {
+  const testBrowser = browser('https://bloggerbutze.slack.com/', undefined);
+  const connection = createInternalSlackWebConnection(connectionOptions, { createWindow: testBrowser.createWindow });
+  const signingIn = connection.signIn();
+  expect(testBrowser.createWindow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ show: true, focusable: true }));
+  expect(testBrowser.contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://bloggerbutze.slack.com/');
+  testBrowser.window.emit('closed');
+  await expect(signingIn).resolves.toBeUndefined();
+});

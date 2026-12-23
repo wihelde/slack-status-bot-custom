@@ -31,3 +31,18 @@ node --test scripts/slack-web-prototype/*.test.cjs
 ## Live prototype result
 
 In bloggerbutze, the saved web session survived a fresh Electron process. The roundtrip verified three successive text and emoji updates, clearing the status, and restoration of the previous text, emoji and no-expiration setting. Electron recorded 15 automation windows with no show or focus event and no visible or focused window. The workspace’s availability read as Away before and after the test. A fresh in-memory session reported that reauthentication was needed while its single automation window stayed hidden.
+
+## Exercise the daemon through the development app
+
+Use the same locally signed-in prototype browser profile for the internal test. Run `npm run host:build` once, start Vite with `npm run react-start`, then launch the app from a separate terminal:
+
+```sh
+env -u ELECTRON_RUN_AS_NODE NODE_ENV=development \
+  ELECTRON_START_URL=http://127.0.0.1:3000 \
+  SLACK_STATUS_BOT_USER_DATA_DIR=/private/tmp/ssb-web-prototype-profile \
+  SLACK_STATUS_BOT_WEB_TEST_TEAM_ID=T_WORKSPACE_ID \
+  SLACK_STATUS_BOT_WEB_TEST_SELF_DM_ID=D_SELF_DM_ID \
+  ./node_modules/.bin/electron .
+```
+
+Use the authorized bloggerbutze workspace ID and an existing self-DM ID from that workspace's Slack URL. Exit the standalone prototype before starting the app. Its private profile is required and shares the browser session with the internal test. No Setup Link is used in this mode. The normal daemon runs with only the test workspace connected. Under **Settings → Workspaces**, **Reconnect** opens the Slack login explicitly. Close that window once Slack has signed in to resume automation from the current source state. The live test caps a notification pause at two minutes. Record the original status, presence and notification setting before testing, then restore them after the run. The entry point is disabled in packaged builds.
