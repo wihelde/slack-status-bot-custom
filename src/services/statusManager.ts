@@ -6,7 +6,7 @@ import { sourceName } from '../main/telemetryEvents';
 import type { AppStatusChangedEvent } from '../contracts/ipc';
 import { StatusDomain } from './statusDomain/statusDomain';
 import type { ManualAction } from './statusDomain/types';
-import { managedEmojis, protectedEmojis, sourceEmojiMap } from './statusDomain/constants';
+import { baseSlackEmoji, managedEmojis, protectedEmojis, sourceEmojiMap } from './statusDomain/constants';
 import { logger } from '../utils/logger';
 
 export interface StatusCheckState {
@@ -63,7 +63,7 @@ export class StatusManager extends EventEmitter {
    * Set profile cache (mainly for testing)
    */
   setProfileCache(profile: SlackProfile | null): void {
-    this.profileCache = profile;
+    this.profileCache = profile && this.configuredEmojiProfile(profile);
     this.profileCacheTime = Date.now();
   }
 
@@ -78,10 +78,16 @@ export class StatusManager extends EventEmitter {
     
     const profile = await this.slackExecutor.getProfile();
     if (profile) {
-      this.profileCache = profile;
-      this.profileCacheTime = now;
+      this.setProfileCache(profile);
     }
-    return profile;
+    return profile ? this.profileCache : null;
+  }
+
+  private configuredEmojiProfile(profile: SlackProfile): SlackProfile {
+    const base = baseSlackEmoji(profile.status_emoji);
+    return base !== profile.status_emoji && this.customStatuses.some(status =>
+      status.emoji === base && status.message === profile.status_text)
+      ? { ...profile, status_emoji: base } : profile;
   }
 
   /**
@@ -98,6 +104,7 @@ export class StatusManager extends EventEmitter {
 
   /** Apply the same rules to a web workspace’s freshly observed profile, including local protected statuses. */
   canChangeWebProfile(profile: SlackProfile): boolean {
+    profile = this.configuredEmojiProfile(profile);
     if (protectedEmojis.has(profile.status_emoji)) return false;
     return this.statusDomain.canChangeStatus({ profile, state: this.statusCheckState,
       allowedEmojis: this.allowedEmojis, overridablePatterns: this.overridablePatterns });

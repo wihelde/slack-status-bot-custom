@@ -97,6 +97,62 @@ describe('Dashboard', () => {
     expect(screen.getByRole('button', { name: /holiday/i })).toBeInTheDocument();
   });
 
+  it('keeps the previous status on return and applies the refreshed status as soon as it arrives', async () => {
+    let finishRefresh!: (value: AppSnapshot) => void;
+    const refresh = new Promise<AppSnapshot>(resolve => { finishRefresh = resolve; });
+    const getSnapshot = vi.mocked(IPCService.getAppSnapshot);
+    getSnapshot.mockResolvedValueOnce(createAppSnapshot({
+      status: createStatus({ text: 'Previous track' }),
+    })).mockReturnValueOnce(refresh);
+
+    const view = render(<Dashboard />);
+    expect(await screen.findByText('Previous track')).toBeVisible();
+    view.rerender(<Dashboard active={false} />);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    view.rerender(<Dashboard active />);
+    expect(screen.getByText('Previous track')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('Updating…');
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+
+    await act(async () => finishRefresh(createAppSnapshot({
+      status: createStatus({ text: 'Current track' }),
+    })));
+    expect(screen.getByText('Current track')).toBeVisible();
+    expect(screen.queryByText('Previous track')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('labels failed status reads with the last confirmation and still offers workspace recovery', async () => {
+    const workspace = {
+      teamId: 'T-A', teamName: 'Alpha', userName: 'Alice', health: 'reachable',
+      profile: { status_text: 'Workspace track', status_emoji: ':notes:' }, delivery: {},
+    } as const;
+    const getSnapshot = vi.mocked(IPCService.getAppSnapshot);
+    getSnapshot.mockResolvedValueOnce(createAppSnapshot({
+      status: createStatus({ text: 'Previous track' }),
+      workspaces: [workspace],
+    })).mockResolvedValueOnce(createAppSnapshot({
+      status: { ...createStatus({ emoji: '', text: '' }), confirmed: false },
+      workspaces: [{
+        ...workspace, health: 'unavailable', profile: null,
+        connectionIssue: 'unconfirmed', delivery: { profile: 'failed' },
+      }],
+    }));
+
+    const openSettings = vi.fn();
+    const view = render(<Dashboard onOpenSettings={openSettings} />);
+    expect(await screen.findByText('Workspace track')).toBeVisible();
+    view.rerender(<Dashboard active={false} onOpenSettings={openSettings} />);
+    view.rerender(<Dashboard active onOpenSettings={openSettings} />);
+
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Could not refresh.*Last confirmed at/));
+    expect(screen.getByText('Previous track')).toBeVisible();
+    const row = screen.getByRole('listitem');
+    expect(row).toHaveTextContent(/Delivery paused.*Last confirmed at.*Workspace track/);
+    fireEvent.click(within(row).getByRole('button', { name: /retry delivery for Alpha/ }));
+    expect(openSettings).toHaveBeenCalledOnce();
+  });
+
   it('refreshes the visible dashboard state after an action-driven status change', async () => {
     mockIPCService.getAppSnapshot = vi
       .fn()

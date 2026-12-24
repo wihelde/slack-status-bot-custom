@@ -187,6 +187,8 @@ const hasConnections = (): boolean => webWorkspaces().length > 0 ||
 const getSetupSnapshot = () => ({
   tokensConfigured: hasConnections(),
   isFirstRun: !webTest && !config.hasCompletedFirstRun,
+  appVersion: app.getVersion(),
+  daemonRunning: daemon?.isRunning() ?? false,
 });
 
 const windowLifecycle = createWindowLifecycle({
@@ -298,6 +300,7 @@ const getAppSnapshot = async (): Promise<AppSnapshot> =>
           emoji: '',
           text: '',
           stateCheckValue: '',
+          confirmed: false,
         };
       }
 
@@ -730,6 +733,12 @@ if (!gotTheLock) {
         }
         if (!slackOAuth) throw new Error('Slack connections are unavailable');
         await slackOAuth.reconnect(teamId);
+      },
+      retryWorkspaceDelivery: async teamId => {
+        if (!daemon || !webWorkspaces().some(workspace => workspace.teamId === teamId)) {
+          throw new Error('Slack web workspace is unavailable');
+        }
+        return daemon.resumeWebWorkspace(teamId);
       },
       removeWorkspace: async teamId => {
         const webHost = slackWebConnections?.remove(teamId);

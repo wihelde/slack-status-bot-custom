@@ -3,6 +3,7 @@ import { STATUS_MESSAGES } from '../config/statusConfig';
 import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
 import type { SlackProfile } from './slack';
 import { logger } from '../utils/logger';
+import { baseSlackEmoji } from './statusDomain/constants';
 
 export type SlackWebResult<T = undefined> =
   | { kind: 'ok'; teamId: string; value: T }
@@ -13,7 +14,7 @@ export type SlackWebDnd = { kind: 'enable'; minutes: number } | { kind: 'disable
 export interface SlackWebWorkspaceTransport {
   readProfile(): Promise<SlackWebResult<SlackProfile>>;
   /** Compare the current profile with expected immediately before submitting the form. */
-  setProfile(target: SlackProfile, expected: SlackProfile): Promise<SlackWebResult>;
+  setProfile(target: SlackProfile, expected: SlackProfile): Promise<SlackWebResult<SlackProfile | undefined>>;
   setPresence(presence: 'auto' | 'away'): Promise<SlackWebResult>;
   setDnd(action: SlackWebDnd): Promise<SlackWebResult>;
 }
@@ -48,6 +49,10 @@ interface SlackWebDeliveryOptions {
 const sameProfile = (actual: SlackProfile, expected: SlackProfile) =>
   actual.status_emoji === expected.status_emoji && actual.status_text === expected.status_text &&
   (actual.status_expiration ?? 0) === (expected.status_expiration ?? 0);
+
+const matchesWebIntent = (actual: SlackProfile, intended: SlackProfile) =>
+  sameProfile(actual, intended) ||
+  sameProfile({ ...actual, status_emoji: baseSlackEmoji(actual.status_emoji) }, intended);
 
 /** Use the first minute of the return day because Slack's web picker has no seconds. */
 function webProfile(profile: SlackProfile): SlackProfile {
@@ -113,6 +118,10 @@ export class SlackWebDelivery {
     return this.enqueue(entry, async () => !!await this.read(entry, true));
   }
 
+  issueFor(teamId: string): WorkspaceConnectionIssue | undefined {
+    return this.entries.get(teamId)?.issue;
+  }
+
   private enqueue<T>(entry: Entry, work: () => Promise<T>): Promise<T> {
     const result = entry.queue.then(work);
     entry.queue = result.then(() => undefined, () => undefined);
@@ -163,7 +172,7 @@ export class SlackWebDelivery {
     const current = await this.read(entry);
     if (!current) return false;
     const target = operation.kind === 'profile' ? webProfile(operation.profile) : undefined;
-    if (target && sameProfile(current, target)) return true;
+    if (target && matchesWebIntent(current, target)) return true;
     if (!manual && !this.options.canChangeProfile(current)) return false;
 
     const transport = entry.connection.transport;
@@ -171,9 +180,11 @@ export class SlackWebDelivery {
     if (operation.kind === 'dnd') return !!await this.request(entry, () => transport.setDnd(operation.action));
 
     const intended = target ?? operation.profile;
-    if (!await this.request(entry, () => transport.setProfile(intended, { ...current }))) return false;
+    const saved = await this.request(entry, () => transport.setProfile(intended, { ...current }));
+    if (!saved) return false;
+    const applied = saved.value ?? intended;
     const actual = await this.read(entry);
-    if (actual && sameProfile(actual, intended)) return true;
+    if (matchesWebIntent(applied, intended) && actual && sameProfile(actual, applied)) return true;
     if (!entry.issue || entry.issue === 'unavailable') this.setIssue(entry, 'unconfirmed');
     return false;
   }

@@ -108,6 +108,10 @@ export class SlackService {
     return this.webDelivery?.resume(teamId) ?? Promise.resolve(false);
   }
 
+  webWorkspaceIssue(teamId: string): WorkspaceConnectionIssue | undefined {
+    return this.webDelivery?.issueFor(teamId);
+  }
+
   /** Deliver only the freshly reconciled state to the workspace that just signed in. */
   async reconcileWebWorkspace(teamId: string, change: SlackStatusChange): Promise<boolean> {
     if (!this.webDelivery) return false;

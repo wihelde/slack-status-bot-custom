@@ -38,6 +38,7 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
       <input aria-label="Emoji name" data-qa="emoji_picker_input">
       <button id="emoji-picker-pizza">Pizza</button>
       <button id="emoji-picker-palm_tree">Palm tree</button>
+      <button id="emoji-picker-muscleskin-tone-2" data-qa="emoji_list_item" data-stringify-emoji="muscle::skin-tone-2">Muscle</button>
     </div>`;
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const field = document.querySelector<HTMLElement>('article[aria-label="Status"]')!;
@@ -117,6 +118,10 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
     chooseEmoji('palm_tree');
     get('picker').hidden = true;
   };
+  get('emoji-picker-muscleskin-tone-2').onclick = () => {
+    chooseEmoji('muscle::skin-tone-2');
+    get('picker').hidden = true;
+  };
   get('save').onclick = () => {
     if (saves) {
       if (staleAfterSave) stale = { profile: saved, duration: savedDuration };
@@ -148,6 +153,18 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
 }
 
 describe('Slack web workspace status', () => {
+  it('resets from Spotify using the Slack picker’s preferred skin tone', async () => {
+    const spotify = { ...original, status_emoji: ':spotify_2:' };
+    const target = { ...updated, status_emoji: ':muscle:' };
+    const applied = { ...target, status_emoji: ':muscle::skin-tone-2:' };
+    const page = slackStatusPage({ profile: spotify });
+    try {
+      expect(await page.run({ operation: 'set', profile: target, expected: spotify })).toEqual({ kind: 'ok', profile: applied });
+      expect(await page.run({ operation: 'read' })).toEqual({ kind: 'ok', profile: applied });
+      expect(await page.run({ operation: 'set', profile: target, expected: { ...applied, status_emoji: ':muscle::skin-tone-3:' } }))
+        .toEqual({ kind: 'concurrent-status-change' });
+    } finally { page.close(); }
+  });
   it('sets an immediate non-expiring status and reads it back through Slack', async () => {
     const page = slackStatusPage({ profile: { status_text: '', status_emoji: '', status_expiration: 0 }, duration: '' });
     try {

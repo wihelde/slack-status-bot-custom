@@ -51,7 +51,7 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
   const emojiButton = (editor: HTMLElement) => find(editor, '[data-qa="custom_status_input_emoji_picker"]');
   const emojiCode = (button: HTMLElement) => {
     const shortcode = button.querySelector('[data-stringify-emoji]')?.getAttribute('data-stringify-emoji');
-    if (shortcode && /^:[a-z0-9_+-]+:$/i.test(shortcode)) return shortcode.toLowerCase();
+    if (shortcode && /^:[a-z0-9_+-]+(?:::skin-tone-[2-6])?:$/i.test(shortcode)) return shortcode.toLowerCase();
     const code = /^Status emoji:\s+([a-z0-9_+-]+)\s+emoji$/i.exec(label(button))?.[1];
     return code ? `:${code.toLowerCase()}:` : undefined;
   };
@@ -202,6 +202,7 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
     return { kind: 'concurrent-status-change' };
   }
   const intended = operation === 'clear' ? empty : input.profile;
+  let appliedEmoji = intended.status_emoji;
   if (same(intended, initial.profile)) return closeEditor(editor) ? { kind: 'ok', profile: initial.profile } : fail('close');
 
   if (operation === 'clear') {
@@ -213,11 +214,20 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
       if (!code || !click(emojiButton(editor))) { closeEditor(editor); return fail('draft'); }
       const search = await wait(() => find(document, 'input[data-qa="emoji_picker_input"],input[aria-label="Emoji name"]'));
       if (!search || !setText(search, code)) { closeEditor(editor); return fail('draft'); }
-      const choice = await wait(() => find(document, `[id="emoji-picker-${code}"],[data-testid="emoji-picker-${code}"]`));
-      if (!click(choice) || !await wait(() => {
+      const choice = await wait(() => {
+        const exact = find(document, `[id="emoji-picker-${code}"],[data-testid="emoji-picker-${code}"]`);
+        if (exact) return { element: exact, emoji: intended.status_emoji };
+        // Slack may expose only the user's preferred skin tone in search.
+        const variants = [...document.querySelectorAll<HTMLElement>('[data-qa="emoji_list_item"][data-stringify-emoji]')]
+          .filter(element => visible(element) && [2, 3, 4, 5, 6].some(tone =>
+            element.getAttribute('data-stringify-emoji') === `${code}::skin-tone-${tone}`));
+        if (variants.length === 1) return { element: variants[0], emoji: `:${variants[0].getAttribute('data-stringify-emoji')}:` };
+      });
+      if (!choice || !click(choice.element) || !await wait(() => {
         const button = emojiButton(editor);
-        return !!button && emojiCode(button) === intended.status_emoji;
+        return !!button && emojiCode(button) === choice.emoji;
       })) { closeEditor(editor); return fail('draft'); }
+      appliedEmoji = choice.emoji;
     }
     const field = statusField(editor);
     if (!field || !setText(field, intended.status_text)) { closeEditor(editor); return fail('draft'); }
@@ -246,7 +256,9 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
     if (!verification) return fail('read');
     const actual = await wait(() => readDraft(verification));
     if (!closeEditor(verification)) return fail('close');
-    if (actual?.kind === 'read' && same(actual.profile, intended)) return { kind: 'ok', profile: actual.profile };
+    if (actual?.kind === 'read' && same(actual.profile, { ...intended, status_emoji: appliedEmoji })) {
+      return { kind: 'ok', profile: actual.profile };
+    }
     if (!await wait(() => !dialog())) return fail('close');
   }
   return { kind: 'readback-mismatch' };

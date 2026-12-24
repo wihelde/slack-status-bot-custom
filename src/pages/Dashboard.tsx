@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import '../styles/Dashboard.css';
 import { IPCService } from '../services/ipcService';
 import { CustomStatusConfig, getDefaultStatusConfiguration } from '../config/statusConfig';
@@ -6,43 +6,99 @@ import { buildSourceDisplayStates, SOURCE_ICONS, SOURCE_LABELS, SourceDisplaySta
 import type { AppSnapshot, WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
 import HolidayModal from '../components/HolidayModal';
 
-const Dashboard: React.FC = () => {
+type ConfirmedWorkspace = {
+  profile: NonNullable<WorkspaceStatusSnapshot['profile']>;
+  confirmedAt: Date;
+};
+
+function workspaceAccountKey({ teamId, userName }: WorkspaceStatusSnapshot): string | null {
+  return teamId ? JSON.stringify([teamId, userName]) : null;
+}
+
+function ConfirmationTime({ date }: { date: Date }) {
+  return <>Last confirmed at <time dateTime={date.toISOString()} title={date.toLocaleString()}>{date.toLocaleTimeString()}</time></>;
+}
+
+const Dashboard: React.FC<{ active?: boolean; onOpenSettings?: () => void }> = ({ active = true, onOpenSettings }) => {
   const [sources, setSources] = useState<SourceDisplayState[]>(buildSourceDisplayStates());
 
-  const [currentStatus, setCurrentStatus] = useState({ emoji: '', text: '' });
+  const [currentStatus, setCurrentStatus] = useState<{ emoji: string; text: string; confirmedAt: Date } | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceStatusSnapshot[]>([]);
+  const [confirmedWorkspaces, setConfirmedWorkspaces] = useState(new Map<string, ConfirmedWorkspace>());
+  const [tokensConfigured, setTokensConfigured] = useState(false);
   const [daemonRunning, setDaemonRunning] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const refreshPending = useRef(false);
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [statusConfig, setStatusConfig] = useState<CustomStatusConfig[]>([]);
   const [updateAvailable, setUpdateAvailable] = useState<{ version: string; releaseDate: string } | null>(null);
 
-  const applyAppSnapshot = (snapshot: AppSnapshot) => {
-    setCurrentStatus({
-      emoji: snapshot.status.emoji,
-      text: snapshot.status.text,
+  const applyAppSnapshot = useCallback((snapshot: AppSnapshot) => {
+    const confirmedAt = new Date();
+    const workspaces = snapshot.workspaces ?? [];
+    setTokensConfigured(snapshot.setup.tokensConfigured);
+    if (!snapshot.setup.tokensConfigured) {
+      setCurrentStatus(null);
+    } else if (snapshot.status.confirmed !== false) {
+      setCurrentStatus({ emoji: snapshot.status.emoji, text: snapshot.status.text, confirmedAt });
+    }
+    setRefreshFailed(snapshot.setup.tokensConfigured && snapshot.status.confirmed === false);
+    setWorkspaces(workspaces);
+    setConfirmedWorkspaces(previous => {
+      const current = new Map<string, ConfirmedWorkspace>();
+      for (const workspace of workspaces) {
+        const key = workspaceAccountKey(workspace);
+        if (!key) continue;
+        const lastConfirmed = workspace.health === 'reachable' && workspace.profile
+          ? { profile: workspace.profile, confirmedAt }
+          : previous.get(key);
+        if (lastConfirmed) current.set(key, lastConfirmed);
+      }
+      return current;
     });
-    setWorkspaces(snapshot.workspaces || []);
     setDaemonRunning(snapshot.daemon.running);
     setSources(buildSourceDisplayStates(snapshot.sources));
     setUpdateAvailable(snapshot.update);
-  };
+  }, []);
 
-  const refreshDashboardState = async () => {
-    try {
-      const appSnapshot = await IPCService.getAppSnapshot();
-      if (!appSnapshot) {
-        throw new Error('App snapshot unavailable');
+  const refreshDashboardState = useCallback(() => {
+    // Keep at most one read in flight, with one follow-up when a change arrives during it.
+    refreshPending.current = true;
+    if (inFlight.current) return inFlight.current;
+
+    setRefreshing(true);
+    const refresh = async () => {
+      try {
+        do {
+          refreshPending.current = false;
+          try {
+            const snapshot = await IPCService.getAppSnapshot();
+            if (!snapshot) throw new Error('App snapshot unavailable');
+            applyAppSnapshot(snapshot);
+          } catch (error) {
+            console.error('Error loading dashboard snapshot:', error);
+            setRefreshFailed(true);
+          }
+          setLoading(false);
+        } while (refreshPending.current);
+      } finally {
+        inFlight.current = null;
+        setRefreshing(false);
       }
-      applyAppSnapshot(appSnapshot);
-    } catch (error) {
-      console.error('Error loading dashboard snapshot:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    };
+
+    inFlight.current = Promise.resolve().then(refresh);
+    return inFlight.current;
+  }, [applyAppSnapshot]);
 
   useEffect(() => {
+    if (!active) {
+      setShowHolidayModal(false);
+      return;
+    }
     void refreshDashboardState();
     loadStatusConfiguration();
 
@@ -57,10 +113,11 @@ const Dashboard: React.FC = () => {
     });
 
     return () => {
+      refreshPending.current = false;
       cleanupSnapshot?.();
       cleanupHoliday?.();
     };
-  }, []);
+  }, [active, refreshDashboardState]);
 
   const loadStatusConfiguration = async () => {
     try {
@@ -114,7 +171,7 @@ const Dashboard: React.FC = () => {
   };
 
   React.useEffect(() => {
-    if (!updateAvailable) return;
+    if (!active || !updateAvailable) return;
     let observed = false;
     const observe = () => {
       if (!observed && document.visibilityState === 'visible') {
@@ -125,7 +182,7 @@ const Dashboard: React.FC = () => {
     observe();
     document.addEventListener('visibilitychange', observe);
     return () => document.removeEventListener('visibilitychange', observe);
-  }, [updateAvailable?.version]);
+  }, [active, updateAvailable?.version]);
 
   if (loading) {
     return <div className="dashboard"><p>Loading...</p></div>;
@@ -168,8 +225,16 @@ const Dashboard: React.FC = () => {
       <div className="dashboard-card">
         <h2>Current Status</h2>
         <div className="current-status-display">
-          <span className="status-text">{currentStatus.text || (workspaces.length ? 'Unavailable' : 'Online')}</span>
-          {currentStatus.emoji && <span className="status-emoji">{currentStatus.emoji}</span>}
+          <span className="status-text">{currentStatus
+            ? currentStatus.text || 'No status'
+            : tokensConfigured || refreshFailed ? 'Unavailable' : 'Online'}</span>
+          {currentStatus?.emoji && <span className="status-emoji">{currentStatus.emoji}</span>}
+          {(refreshing || refreshFailed) && (
+            <span className="status-freshness" role="status">
+              {refreshing ? 'Updating…' : 'Could not refresh'}
+              {currentStatus && <> · <ConfirmationTime date={currentStatus.confirmedAt} /></>}
+            </span>
+          )}
         </div>
         {workspaces.length > 0 && (
           <div className="workspace-section">
@@ -177,7 +242,9 @@ const Dashboard: React.FC = () => {
             <ul aria-label="Workspace statuses" className="workspace-statuses">
               {workspaces.map((workspace, index) => {
                 const profile = workspace.health === 'reachable' ? workspace.profile : null;
-                const matchesCurrent = profile && (currentStatus.emoji || currentStatus.text)
+                const accountKey = workspaceAccountKey(workspace);
+                const lastConfirmed = !profile && accountKey ? confirmedWorkspaces.get(accountKey) : undefined;
+                const matchesCurrent = profile && !refreshFailed && currentStatus && (currentStatus.emoji || currentStatus.text)
                   && profile.status_emoji === currentStatus.emoji
                   && profile.status_text === currentStatus.text;
                 return (
@@ -190,6 +257,19 @@ const Dashboard: React.FC = () => {
                           : <><span>{profile.status_text || 'No status'}</span>{profile.status_emoji && <span className="workspace-emoji">{profile.status_emoji}</span>}</>
                         : workspace.connectionIssue === 'reauthentication-required' ? 'Reconnect in Settings'
                           : workspace.connectionIssue && workspace.connectionIssue !== 'unavailable' ? 'Delivery paused' : 'Unavailable'}
+                      {!profile && onOpenSettings && workspace.connectionIssue &&
+                        !['unavailable', 'reauthentication-required'].includes(workspace.connectionIssue) && (
+                          <button type="button" className="workspace-settings-link" onClick={onOpenSettings}
+                            aria-label={`Open Settings to retry delivery for ${workspace.teamName || workspace.teamId}`}>
+                            Retry in Settings
+                          </button>
+                        )}
+                      {lastConfirmed && (
+                        <span className="workspace-confirmation">
+                          <ConfirmationTime date={lastConfirmed.confirmedAt} /> · {lastConfirmed.profile.status_text || 'No status'}
+                          {lastConfirmed.profile.status_emoji && <> <span className="workspace-emoji">{lastConfirmed.profile.status_emoji}</span></>}
+                        </span>
+                      )}
                     </span>
                     <span className="workspace-delivery">
                       {workspace.delivery.profile && <span>Profile {workspace.delivery.profile}</span>}
@@ -355,7 +435,7 @@ const Dashboard: React.FC = () => {
       </div>
 
       <HolidayModal
-        isOpen={showHolidayModal}
+        isOpen={active && showHolidayModal}
         onClose={() => setShowHolidayModal(false)}
         onSetHoliday={handleSetHoliday}
       />

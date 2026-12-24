@@ -78,6 +78,7 @@ export function normalizeAppStatusSnapshot(
   return {
     emoji: normalizeRequiredString(status?.emoji, fallback.emoji),
     text: normalizeRequiredString(status?.text, fallback.text),
+    ...(status?.confirmed === undefined ? {} : { confirmed: status.confirmed }),
     stateCheckValue: normalizeRequiredString(
       status?.stateCheckValue,
       fallback.stateCheckValue

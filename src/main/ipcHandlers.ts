@@ -3,7 +3,7 @@ import type { EntryPoint } from './telemetryEvents';
 import type { CustomStatusConfig } from '../config/statusConfig';
 import type { HostTelemetry } from './telemetry';
 import { DEFAULT_SOURCE_ORDER, type SourceName } from '../config/sourceCatalog';
-import type { AppSnapshot, AppSnapshotRefreshReason, AppSetupSnapshot } from '../contracts/appSnapshot';
+import type { AppSnapshot, AppSnapshotRefreshReason, LocalAppSnapshot } from '../contracts/appSnapshot';
 import type { WorkspaceConnectionSummary } from '../contracts/ipc';
 import {
   type AutoLaunchStatusPayload,
@@ -52,11 +52,12 @@ export interface MainIpcDependencies {
   openSetupLink?: (link: string) => Promise<void>;
   connectWebWorkspace?: (address: string) => Promise<boolean>;
   reconnectWorkspace?: (teamId: string) => Promise<void>;
+  retryWorkspaceDelivery?: (teamId: string) => Promise<boolean>;
   removeWorkspace?: (teamId: string) => Promise<void>;
   refreshConfig: () => HostConfig;
   updateMeetingDnd?: (enabled: boolean) => void;
   updateSourceOrder: (sourceOrder: SourceName[]) => void;
-  getSetupSnapshot: () => AppSetupSnapshot;
+  getSetupSnapshot: () => LocalAppSnapshot;
   saveTokens: (tokens: string | string[]) => Promise<void>;
   deleteTokens: () => Promise<void>;
   markFirstRunComplete: () => Promise<void>;
@@ -195,6 +196,10 @@ export function registerSetupIpcHandlers(
       if (typeof teamId !== 'string' || !dependencies.reconnectWorkspace) throw new Error('Invalid workspace');
       await dependencies.reconnectWorkspace(teamId);
       return { success: true };
+    },
+    [IPC_CHANNELS.retryWorkspaceDelivery]: async teamId => {
+      if (typeof teamId !== 'string' || !dependencies.retryWorkspaceDelivery) throw new Error('Invalid workspace');
+      return { success: true, data: await dependencies.retryWorkspaceDelivery(teamId) };
     },
     [IPC_CHANNELS.removeWorkspace]: async teamId => {
       if (typeof teamId !== 'string' || !dependencies.removeWorkspace) throw new Error('Invalid workspace');

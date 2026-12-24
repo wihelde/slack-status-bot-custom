@@ -1,6 +1,6 @@
 import type { CustomStatusConfig } from '../config/statusConfig';
 import type { SourceName } from '../config/sourceCatalog';
-import type { AppSnapshot, AppSnapshotRefreshSignal, AppStatusSnapshot } from './appSnapshot';
+import type { AppSnapshot, AppSnapshotRefreshSignal, AppStatusSnapshot, LocalAppSnapshot } from './appSnapshot';
 import type { RendererObservation, TelemetrySettings } from './telemetry';
 
 export type RendererLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
@@ -38,6 +38,7 @@ export const IPC_CHANNELS = {
   openSetupLink: 'open-setup-link',
   connectWebWorkspace: 'connect-web-workspace',
   reconnectWorkspace: 'reconnect-workspace',
+  retryWorkspaceDelivery: 'retry-workspace-delivery',
   removeWorkspace: 'remove-workspace',
 } as const;
 
@@ -109,6 +110,7 @@ export interface ElectronAPI {
   getTokens: () => Promise<IpcResult<TokensPayload>>;
   deleteTokens: () => Promise<IpcResult>;
   getAppSnapshot: () => Promise<IpcResult<AppSnapshot>>;
+  getSetupSnapshot: () => Promise<IpcResult<LocalAppSnapshot>>;
   onAppSnapshotChanged: (
     callback: (signal: AppSnapshotRefreshSignal) => void
   ) => () => void;
@@ -136,5 +138,6 @@ export interface ElectronAPI {
   openSetupLink: (link: string) => Promise<IpcResult>;
   connectWebWorkspace: (address: string) => Promise<IpcResult<boolean>>;
   reconnectWorkspace: (teamId: string) => Promise<IpcResult>;
+  retryWorkspaceDelivery: (teamId: string) => Promise<IpcResult<boolean>>;
   removeWorkspace: (teamId: string) => Promise<IpcResult>;
 }

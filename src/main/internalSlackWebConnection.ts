@@ -198,7 +198,7 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
         const result = await run(webStatusPage, !proposed.status_text && !proposed.status_emoji
           ? { teamId, operation: 'clear', expected: previous }
           : { teamId, operation: 'set', profile: proposed, expected: previous });
-        return result.kind === 'ok' ? verified(undefined) : failed(result.kind);
+        return result.kind === 'ok' ? verified(result.profile) : failed(result.kind);
       },
       async setPresence(presence) {
         const result = await run(slackWebPresencePage, { teamId, presence });

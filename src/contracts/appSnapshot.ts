@@ -4,6 +4,7 @@ export interface AppStatusSnapshot {
   emoji: string;
   text: string;
   stateCheckValue: string;
+  confirmed?: boolean;
 }
 
 export type WorkspaceConnectionIssue = 'reauthentication-required' | 'workspace-mismatch' | 'unrecognized-ui' | 'unconfirmed' | 'unavailable';
@@ -41,6 +42,11 @@ export interface AppUpdateSnapshot {
 export interface AppSetupSnapshot {
   tokensConfigured: boolean;
   isFirstRun: boolean;
+}
+
+export interface LocalAppSnapshot extends AppSetupSnapshot {
+  appVersion: string;
+  daemonRunning: boolean;
 }
 
 export interface AppMetadataSnapshot {

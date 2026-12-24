@@ -18,7 +18,7 @@ describe('ipcHandlers', () => {
       }),
       refreshConfig: vi.fn(),
       updateSourceOrder: vi.fn(),
-      getSetupSnapshot: () => ({ tokensConfigured: true, isFirstRun: false }),
+      getSetupSnapshot: () => ({ tokensConfigured: true, isFirstRun: false, appVersion: '2.5.0', daemonRunning: true }),
       saveTokens: vi.fn(),
       deleteTokens: vi.fn(),
       markFirstRunComplete: vi.fn(),

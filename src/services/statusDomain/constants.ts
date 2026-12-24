@@ -35,3 +35,7 @@ export const sourceEmojiMap: Record<string, string> = {
   [STATUS_MESSAGES.SKYPE_EMOJI]: 'skype',
   [STATUS_MESSAGES.HUDDLE_EMOJI]: 'huddle',
 };
+/** Slack's web picker can apply a preferred skin tone to a base emoji. */
+export function baseSlackEmoji(emoji: string): string {
+  return emoji.replace(/^(:[a-z0-9_+-]+:):skin-tone-[2-6]:$/i, '$1');
+}

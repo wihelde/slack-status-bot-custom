@@ -170,6 +170,7 @@ export class SlackStatusBotDaemon {
       emoji: profile?.status_emoji || '',
       text: profile?.status_text || '',
       stateCheckValue: this.statusManager.getStatusCheckState().value,
+      confirmed: Boolean(profile),
     };
   }
 
@@ -232,7 +233,7 @@ export class SlackStatusBotDaemon {
     }
   }
 
-  /** Called after explicit Slack sign-in, never as an automatic retry of old web delivery. */
+  /** Recheck a web session and reconcile current sources after an explicit user action. */
   async resumeWebWorkspace(teamId: string): Promise<boolean> {
     return this.runStatusOperation(async () => {
       if (!await this.slackService.resumeWebWorkspace(teamId)) return false;
@@ -246,7 +247,7 @@ export class SlackStatusBotDaemon {
           dndAction: this.meetingDnd && MEETING_SOURCE_NAMES.includes(winner.sourceName) ? 'enable' as const : 'ignore' as const,
         } : this.statusManager.getCurrentDayStatusChange();
         await this.slackService.reconcileWebWorkspace(teamId, change);
-        return true;
+        return !this.slackService.webWorkspaceIssue(teamId);
       } finally { this.onWorkspaceDeliveryChanged?.(); }
     });
   }

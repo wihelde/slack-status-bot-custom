@@ -8,6 +8,7 @@ describe('Slack Workspace settings', () => {
   const getTokens = vi.fn<() => Promise<{ success: true; data: TokensPayload }>>();
   const openSetupLink = vi.fn(async (_link: string) => ({ success: true as const }));
   const connectWebWorkspace = vi.fn<(address: string) => Promise<{ success: true; data: boolean }>>();
+  const retryWorkspaceDelivery = vi.fn<(teamId: string) => Promise<{ success: true; data: boolean }>>();
   const removeWorkspace = vi.fn(async (_teamId: string) => ({ success: true as const }));
 
   beforeEach(() => {
@@ -16,6 +17,7 @@ describe('Slack Workspace settings', () => {
       getTokens,
       openSetupLink,
       connectWebWorkspace,
+      retryWorkspaceDelivery,
       removeWorkspace,
       onAppSnapshotChanged: () => () => {},
       getMeetingDnd: async () => ({ success: true, data: false }),
@@ -23,15 +25,15 @@ describe('Slack Workspace settings', () => {
       getSourceOrder: async () => ({ success: false }),
       getLogLevel: async () => ({ success: false }),
       getAutoLaunch: async () => ({ success: false }),
-      getAppSnapshot: async () => ({ success: false }),
       getStatusConfiguration: async () => ({ success: true, data: [] }),
     } as unknown as ElectronAPI;
   });
 
   it('loads and saves the meeting DND preference', async () => {
     getTokens.mockResolvedValue({ success: true, data: { tokens: [], count: 0, connectionError: null, oauthMessage: null, connections: [] } });
-    render(<Settings />);
+    render(<Settings appVersion="2.5.0" />);
     fireEvent.click(await screen.findByRole('button', { name: /Automation/ }));
+    expect(screen.getByText(/Slack Status Bot v2.5.0/)).toBeVisible();
     const toggle = screen.getByRole('checkbox', { name: /Automatically enable Do Not Disturb/ });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
@@ -167,6 +169,26 @@ describe('Slack Workspace settings', () => {
     expect(within(alpha).getByText('Reconnect required')).toBeInTheDocument();
     expect(within(alpha).getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     expect(screen.getByText('Beta')).toBeInTheDocument();
+  });
+
+  it('lets a paused web workspace retry and offers reconnect if the session has expired', async () => {
+    const workspace = { teamId: 'TWEB', teamName: 'Browser', userId: null, userName: null,
+      mode: 'web' as const, state: 'connected' as const, canReconnect: true, deliveryPaused: true };
+    const response = { tokens: [], count: 0 };
+    getTokens.mockResolvedValue({ success: true, data: { ...response, connections: [workspace] } });
+    retryWorkspaceDelivery.mockImplementation(async () => {
+      getTokens.mockResolvedValue({ success: true, data: { ...response, connections: [
+        { ...workspace, deliveryPaused: false, state: 'auth-required' },
+      ] } });
+      return { success: true, data: false };
+    });
+
+    render(<Settings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry delivery for Browser' }));
+    expect(retryWorkspaceDelivery).toHaveBeenCalledExactlyOnceWith('TWEB');
+    expect(await screen.findByText('Reconnect required')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry delivery for Browser' })).not.toBeInTheDocument();
   });
 
   it('labels a temporary renewal problem without asking the user to reconnect', async () => {

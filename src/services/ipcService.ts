@@ -6,6 +6,7 @@
 import {
   AppSnapshot,
   AppSnapshotRefreshSignal,
+  LocalAppSnapshot,
 } from '../contracts/appSnapshot';
 import { ElectronAPI, RendererLogLevel } from '../contracts/ipc';
 import { CustomStatusConfig } from '../config/statusConfig';
@@ -89,6 +90,11 @@ export class IPCService {
       logRendererError('Error getting app snapshot', error);
       return null;
     }
+  }
+
+  static async getSetupSnapshot(): Promise<LocalAppSnapshot | null> {
+    const result = await this.getElectronAPI()?.getSetupSnapshot();
+    return result?.success ? result.data ?? null : null;
   }
 
   /**
@@ -261,6 +267,14 @@ export class IPCService {
     if (!api) return 'Desktop app unavailable';
     const result = await api.reconnectWorkspace(teamId);
     return result.success ? null : result.error || 'Could not reconnect workspace';
+  }
+
+  static async retryWorkspaceDelivery(teamId: string): Promise<boolean> {
+    const api = this.getElectronAPI();
+    if (!api?.retryWorkspaceDelivery) throw new Error('Slack web recovery is unavailable');
+    const result = await api.retryWorkspaceDelivery(teamId);
+    if (!result.success) throw new Error(result.error || 'Could not retry workspace delivery');
+    return result.data === true;
   }
 
   static async connectWebWorkspace(address: string): Promise<boolean> {

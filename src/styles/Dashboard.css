@@ -66,6 +66,13 @@
   color: var(--muted);
 }
 
+:where(.dashboard) .status-freshness,
+:where(.dashboard) .workspace-confirmation {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 :where(.dashboard) .status-text {
   font-size: 20px;
   line-height: 1.35;
@@ -131,6 +138,21 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: var(--muted);
+}
+
+:where(.dashboard) .workspace-settings-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+:where(.dashboard) .workspace-settings-link:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
 }
 
 :where(.dashboard) .workspace-delivery {

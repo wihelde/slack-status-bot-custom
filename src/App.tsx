@@ -4,7 +4,7 @@ import Dashboard from './pages/Dashboard';
 import Settings from './pages/Settings';
 import FirstRunDialog from './components/FirstRunDialog';
 import { IPCService } from './services/ipcService';
-import type { AppSnapshot } from './contracts/appSnapshot';
+import type { LocalAppSnapshot } from './contracts/appSnapshot';
 
 type Page = 'dashboard' | 'settings';
 
@@ -13,6 +13,7 @@ const App: React.FC = () => {
   const [isOnline, setIsOnline] = useState(true);
   const [showFirstRun, setShowFirstRun] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [appVersion, setAppVersion] = useState('');
   const lastOAuthMessage = useRef<string | null>(null);
   const mainContent = useRef<HTMLElement>(null);
 
@@ -21,14 +22,15 @@ const App: React.FC = () => {
   }, [currentPage]);
 
   useEffect(() => {
-    const applySnapshot = (snapshot: AppSnapshot | null) => {
-      setIsOnline(snapshot?.daemon.running ?? false);
-      setShowFirstRun(snapshot?.setup.isFirstRun ?? false);
+    const applySnapshot = (snapshot: LocalAppSnapshot | null) => {
+      setIsOnline(snapshot?.daemonRunning ?? false);
+      setShowFirstRun(snapshot?.isFirstRun ?? false);
+      if (snapshot) setAppVersion(snapshot.appVersion);
     };
 
     const loadAppState = async () => {
       try {
-        const snapshot = await IPCService.getAppSnapshot();
+        const snapshot = await IPCService.getSetupSnapshot();
         applySnapshot(snapshot);
       } catch (err) {
         console.error('Error loading app snapshot:', err);
@@ -96,8 +98,10 @@ const App: React.FC = () => {
       </nav>
 
       <main className="main-content" ref={mainContent}>
-        {currentPage === 'dashboard' && <Dashboard />}
-        {currentPage === 'settings' && <Settings />}
+        <div hidden={currentPage !== 'dashboard'}>
+          <Dashboard active={currentPage === 'dashboard'} onOpenSettings={() => setCurrentPage('settings')} />
+        </div>
+        {currentPage === 'settings' && <Settings appVersion={appVersion} />}
       </main>
     </div>
   );

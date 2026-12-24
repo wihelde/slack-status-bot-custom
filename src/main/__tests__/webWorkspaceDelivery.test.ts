@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import axios from 'axios';
 import { STATUS_MESSAGES } from '../../config/statusConfig';
+import { createAppConfigStore } from '../../config/appConfigStore';
 import { SlackStatusBotDaemon } from '../../daemon';
 import type { SlackProfile } from '../../services/slack';
 import type { SlackWebWorkspaceTransport } from '../../services/slackWebDelivery';
@@ -25,12 +26,12 @@ function mockApi() {
   return post;
 }
 
-function mockWeb(initial: SlackProfile = empty) {
+function mockWeb(initial: SlackProfile = empty, savedProfile = (profile: SlackProfile) => profile) {
   let profile = { ...initial };
   const readProfile = vi.fn<SlackWebWorkspaceTransport['readProfile']>(async () => ({ kind: 'ok', teamId: webIdentity.teamId, value: profile }));
   const setProfile = vi.fn<SlackWebWorkspaceTransport['setProfile']>(async target => {
-    profile = target;
-    return { kind: 'ok', teamId: webIdentity.teamId, value: undefined };
+    profile = savedProfile(target);
+    return { kind: 'ok', teamId: webIdentity.teamId, value: profile };
   });
   const setPresence = vi.fn<SlackWebWorkspaceTransport['setPresence']>(async () => ({ kind: 'ok', teamId: webIdentity.teamId, value: undefined }));
   const setDnd = vi.fn<SlackWebWorkspaceTransport['setDnd']>(async () => ({ kind: 'ok', teamId: webIdentity.teamId, value: undefined }));
@@ -53,6 +54,35 @@ describe('Shared Status delivery through API and Slack web connections', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     fs.rmSync(configDir, { recursive: true, force: true });
+  });
+
+  it('resumes Spotify after the web workspace resets to a day status with a skin tone', async () => {
+    const configStore = createAppConfigStore({ configDir });
+    const dayMessage = 'Day status';
+    configStore.updateDaemonSettings({ statusConfiguration: {
+      customStatuses: [{ id: 'day', emoji: ':muscle:', message: dayMessage, days: [0, 1, 2, 3, 4, 5, 6],
+        enableDND: false, presence: 'auto', category: 'day_based' }],
+      offlineMessages: [], overridablePatterns: [],
+    } });
+    const web = mockWeb({ ...empty, status_emoji: STATUS_MESSAGES.SPOTIFY_EMOJI, status_text: 'Old song' }, profile =>
+      profile.status_emoji === ':muscle:' ? { ...profile, status_emoji: ':muscle::skin-tone-2:' } : profile);
+    const daemon = new SlackStatusBotDaemon({ configStore, configDir, slackTokens: [],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }] });
+
+    expect(await daemon.goOnline()).toBe(true);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({
+      health: 'reachable', profile: expect.objectContaining({ status_emoji: ':muscle::skin-tone-2:' }),
+    }));
+    expect(await daemon.goOnline()).toBe(true);
+    expect(web.setProfile).toHaveBeenCalledOnce();
+
+    vi.spyOn(daemon, 'getSourceStatuses').mockResolvedValue(music('New song'));
+    await daemon.setSourceOrder(daemon.getSourceOrder());
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({
+      health: 'reachable', profile: expect.objectContaining({
+        status_text: 'New song', status_emoji: STATUS_MESSAGES.SPOTIFY_EMOJI,
+      }), delivery: expect.objectContaining({ profile: 'delivered' }),
+    }));
   });
 
   it('updates both connections using their own transport and reports verified web delivery', async () => {
@@ -224,6 +254,33 @@ describe('Shared Status delivery through API and Slack web connections', () => {
     expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
     expect(web.setProfile).toHaveBeenCalledExactlyOnceWith({ status_emoji: STATUS_MESSAGES.SPOTIFY_EMOJI,
       status_text: 'Current song', status_expiration: 0 }, empty);
+    expect(api.mock.calls.filter(([url]) => url === '/users.profile.set')).toHaveLength(1);
+  });
+
+  it('lets the user retry a paused workspace and applies the current track only there', async () => {
+    const api = mockApi();
+    const web = mockWeb();
+    web.setProfile.mockResolvedValueOnce({ kind: 'unrecognized-ui' });
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    const getSources = vi.spyOn(daemon, 'getSourceStatuses').mockResolvedValue(music('Old song'));
+    const initial = daemon.setSourceOrder(daemon.getSourceOrder());
+    await vi.advanceTimersByTimeAsync(3000);
+    await initial;
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(
+      expect.objectContaining({ teamId: 'TWEB', connectionIssue: 'unrecognized-ui' }),
+    );
+
+    getSources.mockResolvedValue(music('Current song'));
+    web.setProfile.mockResolvedValueOnce({ kind: 'unrecognized-ui' });
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(false);
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({
+      teamId: 'TWEB', health: 'reachable', profile: expect.objectContaining({ status_text: 'Current song' }),
+      delivery: expect.objectContaining({ profile: 'delivered' }),
+    }));
     expect(api.mock.calls.filter(([url]) => url === '/users.profile.set')).toHaveLength(1);
   });
 });

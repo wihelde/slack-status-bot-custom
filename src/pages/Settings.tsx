@@ -9,7 +9,7 @@ import type { TelemetrySettings } from '../contracts/telemetry';
 import { buildSetupLink } from '../contracts/setupLink';
 import { applyThemePreference, readThemePreference, ThemePreference } from '../theme';
 
-const Settings: React.FC = () => {
+const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
   const [activeTab, setActiveTab] = useState<'workspaces' | 'automation' | 'logs'>('workspaces');
   const [setupLink, setSetupLink] = useState('');
   const [webAddress, setWebAddress] = useState('');
@@ -27,6 +27,8 @@ const Settings: React.FC = () => {
   const [tokens, setTokens] = useState<string[]>([]);
   const [connections, setConnections] = useState<WorkspaceConnectionSummary[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [retryingWorkspace, setRetryingWorkspace] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<{ teamId: string; message: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [sourceOrder, setSourceOrder] = useState<SourceName[]>([...DEFAULT_SOURCE_ORDER]);
   const [draggedSource, setDraggedSource] = useState<SourceName | null>(null);
@@ -36,7 +38,6 @@ const Settings: React.FC = () => {
   const [meetingDndSaving, setMeetingDndSaving] = useState(false);
   const [autoLaunch, setAutoLaunch] = useState(false);
   const [autoLaunchLoading, setAutoLaunchLoading] = useState(false);
-  const [appVersion, setAppVersion] = useState('');
   const [telemetry, setTelemetry] = useState<TelemetrySettings | null>(null);
   const [telemetrySaving, setTelemetrySaving] = useState(false);
   const [telemetryMessage, setTelemetryMessage] = useState('');
@@ -83,9 +84,6 @@ const Settings: React.FC = () => {
         setAutoLaunch(autoLaunchStatus);
       }
 
-      const appSnapshot = await IPCService.getAppSnapshot();
-      setAppVersion(appSnapshot?.app.version || '');
-
       setLoading(false);
     } catch (err) {
       console.error('[Settings] Error loading config:', err);
@@ -107,11 +105,27 @@ const Settings: React.FC = () => {
   const handleReconnect = async (teamId: string) => {
     try {
       setError('');
+      setRetryError(null);
       const result = await IPCService.reconnectWorkspace(teamId);
       if (result) setError(result);
       else await loadConfig();
     } catch {
       setError('Could not reconnect workspace');
+    }
+  };
+
+  const handleRetryDelivery = async (teamId: string) => {
+    setRetryError(null);
+    setRetryingWorkspace(teamId);
+    try {
+      if (!await IPCService.retryWorkspaceDelivery(teamId)) {
+        setRetryError({ teamId, message: 'Delivery could not resume. If Slack requires sign-in, select Reconnect.' });
+      }
+    } catch (error) {
+      setRetryError({ teamId, message: error instanceof Error ? error.message : 'Could not retry workspace delivery' });
+    } finally {
+      await loadConfig();
+      setRetryingWorkspace(null);
     }
   };
 
@@ -321,9 +335,18 @@ const Settings: React.FC = () => {
                                   : 'Checking previous connection'}
                           </span>
                         </div>
+                        {retryError?.teamId === connection.teamId && (
+                          <p className="help-text" role="alert">{retryError.message}</p>
+                        )}
                       </div>
                       {connection.teamId && <div className="workspace-actions">
-                        {connection.canReconnect && (
+                        {connection.mode === 'web' && (connection.deliveryPaused || retryingWorkspace === connection.teamId) && (
+                          <button className="secondary-action" disabled={retryingWorkspace !== null}
+                            aria-label={`Retry delivery for ${connection.teamName || connection.teamId}`}
+                            onClick={() => void handleRetryDelivery(connection.teamId!)}
+                          >{retryingWorkspace === connection.teamId ? 'Retrying…' : 'Retry delivery'}</button>
+                        )}
+                        {connection.canReconnect && retryingWorkspace !== connection.teamId && (
                           <button className="secondary-action" onClick={() => void handleReconnect(connection.teamId!)}>Reconnect</button>
                         )}
                         <button className="subtle-action danger-action"
