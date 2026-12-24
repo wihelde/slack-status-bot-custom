@@ -1,6 +1,6 @@
 import type { CustomStatusConfig } from '../config/statusConfig';
 import type { SourceName } from '../config/sourceCatalog';
-import type { AppSnapshot, AppSnapshotRefreshSignal, AppStatusSnapshot } from './appSnapshot';
+import type { AppSnapshot, AppSnapshotRefreshSignal, AppStatusSnapshot, LocalAppSnapshot } from './appSnapshot';
 import type { RendererObservation, TelemetrySettings } from './telemetry';
 
 export type RendererLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
@@ -36,7 +36,9 @@ export const IPC_CHANNELS = {
   completeFirstRun: 'complete-first-run',
   getSetupSnapshot: 'get-setup-snapshot',
   openSetupLink: 'open-setup-link',
+  connectWebWorkspace: 'connect-web-workspace',
   reconnectWorkspace: 'reconnect-workspace',
+  retryWorkspaceDelivery: 'retry-workspace-delivery',
   removeWorkspace: 'remove-workspace',
 } as const;
 
@@ -84,6 +86,7 @@ export interface TokensPayload {
 }
 
 export interface WorkspaceConnectionSummary {
+  mode?: 'api' | 'web';
   teamId: string | null;
   teamName: string | null;
   userId: string | null;
@@ -91,6 +94,7 @@ export interface WorkspaceConnectionSummary {
   state: 'connected' | 'unverified' | 'invalid' | 'auth-required';
   canReconnect?: boolean;
   refreshIssue?: 'temporary';
+  deliveryIssue?: 'paused' | 'unavailable';
 }
 
 export interface AutoLaunchStatusPayload {
@@ -106,6 +110,7 @@ export interface ElectronAPI {
   getTokens: () => Promise<IpcResult<TokensPayload>>;
   deleteTokens: () => Promise<IpcResult>;
   getAppSnapshot: () => Promise<IpcResult<AppSnapshot>>;
+  getSetupSnapshot: () => Promise<IpcResult<LocalAppSnapshot>>;
   onAppSnapshotChanged: (
     callback: (signal: AppSnapshotRefreshSignal) => void
   ) => () => void;
@@ -131,6 +136,8 @@ export interface ElectronAPI {
   getAutoLaunch: () => Promise<IpcResult<AutoLaunchStatusPayload>>;
   completeFirstRun: () => Promise<IpcResult>;
   openSetupLink: (link: string) => Promise<IpcResult>;
+  connectWebWorkspace: (address: string) => Promise<IpcResult<boolean>>;
   reconnectWorkspace: (teamId: string) => Promise<IpcResult>;
+  retryWorkspaceDelivery: (teamId: string) => Promise<IpcResult<boolean>>;
   removeWorkspace: (teamId: string) => Promise<IpcResult>;
 }

@@ -129,7 +129,7 @@ export function createWindowLifecycle({
     mainWindow.loadURL(getStartUrl());
 
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith('http://') || url.startsWith('https://')) {
+      if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('mailto:')) {
         shell.openExternal(url);
       }
 
@@ -146,6 +146,7 @@ export function createWindowLifecycle({
     });
 
     mainWindow.on('minimize', event => {
+      if (process.platform === 'darwin') return;
       (event as { preventDefault?: () => void }).preventDefault?.();
       if (hasTray()) {
         mainWindow?.hide();
@@ -156,6 +157,9 @@ export function createWindowLifecycle({
       if (!app.isQuitting) {
         (event as { preventDefault?: () => void }).preventDefault?.();
         mainWindow?.hide();
+        if (process.platform === 'darwin') {
+          app.dock?.hide?.();
+        }
       }
     });
 
@@ -164,12 +168,6 @@ export function createWindowLifecycle({
         void showWindow();
       });
     }
-
-    mainWindow.on('hide', () => {
-      if (process.platform === 'darwin') {
-        app.dock?.hide?.();
-      }
-    });
 
     return mainWindow;
   }

@@ -424,6 +424,26 @@ describe('SlackStatusBotDaemon', () => {
       });
     });
 
+    it.each([
+      { status_emoji: STATUS_MESSAGES.OFF_EMOJI, status_text: 'Not working' },
+      { status_emoji: ':spotify:', status_text: 'Playing music' },
+    ])('applies already-playing Spotify after going Online from $status_emoji', async initialProfile => {
+      profile = initialProfile;
+      setSourceActive('spotify', true);
+
+      await daemon.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(profile).toEqual(initialProfile);
+
+      await daemon.goOnline();
+      const slack = vi.mocked(daemon['slackService']);
+      slack.setProfile.mockClear();
+      await vi.advanceTimersByTimeAsync(3000);
+
+      expect(profile).toEqual({ status_emoji: ':spotify:', status_text: 'Playing music' });
+      expect(slack.setProfile).toHaveBeenCalledTimes(1);
+    });
+
     it('finishes an in-flight reset before applying offline', async () => {
       const slack = vi.mocked(daemon['slackService']);
       const started = deferred();
@@ -495,9 +515,12 @@ describe('SlackStatusBotDaemon', () => {
       expect(slack.disableDND).not.toHaveBeenCalled();
       expect(profile).toEqual({ status_emoji: STATUS_MESSAGES.MEETING_EMOJI, status_text: 'in some offline-meeting - will answer later' });
 
-      await daemon.goOnline();
       setSourceActive(source, true);
-      await daemon.setSourceOrder(daemon.getSourceOrder());
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(slack.setProfile).not.toHaveBeenCalled();
+
+      await daemon.goOnline();
+      await vi.advanceTimersByTimeAsync(3000);
       expect(profile.status_emoji).toBe(source === 'spotify' ? ':spotify:' : ':zoom:');
     });
 

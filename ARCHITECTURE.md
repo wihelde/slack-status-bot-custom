@@ -72,6 +72,8 @@ A reset already in progress completes before a queued manual action. Automatic w
 
 Manual custom statuses and external commands set `userOwned`, so managed emojis such as the meeting emoji are protected from source updates, DND changes, and resets as well. The Online action clears ownership and restores automation. Concurrency and manual meeting protection are covered at the daemon boundary in `daemon.test.ts`.
 
+After Online succeeds, the daemon clears source tracking inside the same queued operation. The next poll reconsiders already-active sources, including a track observed while the status was protected, without waiting for a track change.
+
 ### Flow 1: Setting Holiday Status (User Action)
 
 ```

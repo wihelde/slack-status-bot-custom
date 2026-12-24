@@ -1,4 +1,5 @@
 import { CustomStatusConfig, STATUS_MESSAGES } from '../../config/statusConfig';
+import { parseHolidayDate } from '../../contracts/holidayDate';
 import { protectedEmojis } from './constants';
 import { DayStatusPlanner } from './dayStatusPlanner';
 import { ManualAction, ManualActionPlan, ManualStatusPlan } from './types';
@@ -96,12 +97,8 @@ export class ManualStatusPlanner {
   }
 
   private getHolidayManualActionPlan(returnDateString: string): ManualActionPlan | null {
-    const [day, month, year] = returnDateString.split('.').map(Number);
-    if (!day || !month || !year || day < 1 || day > 31 || month < 1 || month > 12) {
-      return null;
-    }
-
-    const returnDate = new Date(year, month - 1, day);
+    const returnDate = parseHolidayDate(returnDateString);
+    if (!returnDate) return null;
     const addDays = returnDate.getDay() === 5 ? 3 : 1;
     const backDate = new Date(returnDate);
     backDate.setDate(backDate.getDate() + addDays);

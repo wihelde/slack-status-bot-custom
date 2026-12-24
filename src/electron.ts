@@ -30,14 +30,25 @@ import { createWindowLifecycle } from './main/windowLifecycle';
 import { telemetryEvents } from './main/telemetryEvents';
 import { WorkspaceConnections, verifySlackToken } from './main/workspaceConnections';
 import { createMusicPlaybackSubscription } from './main/musicPlaybackNotifications';
+import { createInternalSlackWebConnection, getInternalSlackWebTestConfig } from './main/internalSlackWebConnection';
+import { SlackWebConnections } from './main/slackWebConnections';
 
 const startupStarted = Date.now();
 console.log('[Electron] Starting up...');
 
 const isDev = process.env.NODE_ENV === 'development';
+const workspaceSetupTest = isDev && !app.isPackaged && !!process.env.SLACK_STATUS_BOT_USER_DATA_DIR &&
+  process.env.SLACK_STATUS_BOT_WORKSPACE_SETUP_TEST === '1';
 console.log('[Electron] isDev:', isDev);
 
+const webTestConfig = getInternalSlackWebTestConfig(process.env, app.isPackaged);
+const webTest = webTestConfig ? createInternalSlackWebConnection(webTestConfig, {
+  createWindow: options => new BrowserWindow(options),
+}) : undefined;
+let webTestNeedsSignIn = false;
+
 const userDataDir =
+  webTestConfig?.profileDirectory ||
   process.env.SLACK_STATUS_BOT_USER_DATA_DIR ||
   path.join(app.getPath('appData'), 'slack-status-bot');
 app.setPath('userData', userDataDir);
@@ -84,7 +95,7 @@ let daemonStarted = false;
 // Monitor observes fatal Node failures without replacing Node's default crash behavior.
 process.on('uncaughtExceptionMonitor', error => telemetry?.reportDiagnostic(error,
   { component: 'runtime', step: 'main.uncaught', fatal: true }));
-const runtimeState = () => daemonReady ? 'ready' as const : hasConfiguredTokens() ? 'failed' as const : 'unconfigured' as const;
+const runtimeState = () => daemonReady ? 'ready' as const : hasConnections() ? 'failed' as const : 'unconfigured' as const;
 const onResume = () => {
   telemetry?.capture('runtime_state', { reason: 'resume', state: runtimeState() });
   renewWorkspaceConnections();
@@ -106,11 +117,17 @@ let migrationRetryTimer: NodeJS.Timeout | null = null;
 let renewalTimer: NodeJS.Timeout | null = null;
 let externalStatusLaunchRequested = false;
 let workspaceConnections: WorkspaceConnections | null = null;
+let slackWebConnections: SlackWebConnections | undefined;
 let workspaceConnectionError: string | null = null;
 let oauthMessage: string | null = null;
 let slackOAuth: NativeSlackOAuth | null = null;
 const pendingOAuthUrls: string[] = [];
 let appStartupComplete = false;
+
+const activeApiConnections = () => (workspaceConnections?.activeWorkspaceConnections() ?? [])
+  .filter(connection => !connection.teamId || !slackWebConnections?.has(connection.teamId));
+const webWorkspaces = () => webTest ? [webTest.workspace] : slackWebConnections?.workspaces() ?? [];
+const listedConnections = () => [...(workspaceConnections?.list() ?? []), ...(slackWebConnections?.list() ?? [])];
 
 const renewWorkspaceConnections = (): void => {
   void slackOAuth?.renewDue().catch(() => log('[Connections] Renewal cycle unavailable'));
@@ -143,9 +160,10 @@ const loadConfig = (): RuntimeConfig => {
 
 const refreshConfig = (): RuntimeConfig => {
   config = loadConfig();
-  if (workspaceConnections) {
+  if (webTest) config.slackTokens = [];
+  else if (workspaceConnections) {
     try {
-      config.slackTokens = workspaceConnections.activeTokens();
+      config.slackTokens = activeApiConnections().map(connection => connection.token);
       workspaceConnectionError = null;
     } catch (error) {
       config.slackTokens = [];
@@ -163,12 +181,14 @@ const refreshConfig = (): RuntimeConfig => {
   return config;
 };
 
-const hasConfiguredTokens = (): boolean =>
-  Array.isArray(config.slackTokens) && config.slackTokens.length > 0;
+const hasConnections = (): boolean => webWorkspaces().length > 0 ||
+  (Array.isArray(config.slackTokens) && config.slackTokens.length > 0);
 
 const getSetupSnapshot = () => ({
-  tokensConfigured: hasConfiguredTokens(),
-  isFirstRun: !config.hasCompletedFirstRun,
+  tokensConfigured: hasConnections(),
+  isFirstRun: !webTest && !config.hasCompletedFirstRun,
+  appVersion: app.getVersion(),
+  daemonRunning: daemon?.isRunning() ?? false,
 });
 
 const windowLifecycle = createWindowLifecycle({
@@ -280,6 +300,7 @@ const getAppSnapshot = async (): Promise<AppSnapshot> =>
           emoji: '',
           text: '',
           stateCheckValue: '',
+          confirmed: false,
         };
       }
 
@@ -294,7 +315,7 @@ const getAppSnapshot = async (): Promise<AppSnapshot> =>
     },
     getWorkspaceStatuses: async () => {
       const observed = daemon ? await daemon.getWorkspaceStatuses() : [];
-      const unavailable = workspaceConnections?.list()
+      const unavailable = listedConnections()
         .filter(connection => !observed.some(workspace => workspace.teamId === connection.teamId && workspace.teamId !== null))
         .map(connection => ({
           teamId: connection.teamId,
@@ -303,7 +324,7 @@ const getAppSnapshot = async (): Promise<AppSnapshot> =>
           health: 'unavailable' as const,
           profile: null,
           delivery: {},
-        })) || [];
+        }));
       return [...observed, ...unavailable];
     },
     getDaemonSnapshot: () => ({
@@ -355,9 +376,21 @@ const handleAppUrlFromArgv = (argv: string[]): boolean => {
 };
 
 const createDaemonInstance = (slackTokens: string[]): SlackStatusBotDaemon => {
-  const activeConnections = workspaceConnections?.activeWorkspaceConnections() || [];
+  const activeConnections = slackTokens.length ? activeApiConnections() : [];
   return createDaemon({
     slackTokens,
+    webWorkspaceConnections: webWorkspaces(),
+    onWebWorkspaceIssueChanged: (teamId, issue) => {
+      if (webTest) webTestNeedsSignIn = issue === 'reauthentication-required';
+      slackWebConnections?.setIssue(teamId, issue);
+      snapshotBridge.emitAppSnapshotChanged('setup');
+    },
+    onWorkspaceReauthenticationRequired: teamId => {
+        const name = webWorkspaces().find(workspace => workspace.teamId === teamId)?.teamName || 'Slack';
+        const notification = { title: 'Slack web connection needs sign-in', body: `Reconnect ${name} in Slack Status Bot settings` };
+        if (process.platform === 'darwin') showMacosNotification(notification, log);
+        else if (Notification.isSupported()) new Notification(notification).show();
+    },
     telemetry: telemetry ?? undefined,
     subscribeMusicPlaybackChanges: process.platform === 'darwin' ? createMusicPlaybackSubscription(systemPreferences) : undefined,
     workspaceConnections: slackTokens.map(token => {
@@ -370,7 +403,7 @@ const createDaemonInstance = (slackTokens: string[]): SlackStatusBotDaemon => {
     }),
     configStore,
     onAppStateChanged: statusData => {
-      logStatusBridgeInfo('Daemon status change forwarded to renderer', statusData);
+      if (!webTest) logStatusBridgeInfo('Daemon status change forwarded to renderer', statusData);
       snapshotBridge.emitAppSnapshotChanged('daemon-status');
     },
     onWorkspaceDeliveryChanged: () => snapshotBridge.emitAppSnapshotChanged('daemon-status'),
@@ -383,7 +416,7 @@ const restartDaemon = async (slackTokens: string[]): Promise<void> => {
   daemonReady = false;
   try {
     if (daemon) {
-      const activeConnections = workspaceConnections?.activeWorkspaceConnections() || [];
+      const activeConnections = slackTokens.length ? activeApiConnections() : [];
       await daemon.updateConnections(slackTokens, slackTokens.map(token => {
         const connection = activeConnections.find(active => active.token === token);
         return {
@@ -441,7 +474,7 @@ const retryPendingConnections = (): void => {
       refreshConfig();
       const nextTokens = config.slackTokens || [];
       if (JSON.stringify(previousTokens) !== JSON.stringify(nextTokens)) {
-        if (nextTokens.length > 0) await restartDaemon(nextTokens);
+        if (hasConnections()) await restartDaemon(nextTokens);
         else await stopDaemon();
       }
       snapshotBridge.emitAppSnapshotChanged('setup');
@@ -496,13 +529,15 @@ const saveTokens = async (tokens: string | string[]): Promise<void> => {
   }
   await workspaceConnections.addTokens(normalizedTokens);
   refreshConfig();
-  if (config.slackTokens?.length) await restartDaemon(config.slackTokens);
+  if (hasConnections()) await restartDaemon(config.slackTokens ?? []);
   else await stopDaemon();
   retryPendingConnections();
   snapshotBridge.emitAppSnapshotChanged('setup');
 };
 
 const deleteTokens = async (): Promise<void> => {
+  if (webTest) throw new Error('Slack web test connections are managed through the local test profile');
+  const removed = slackWebConnections?.removeAll() ?? [];
   if (workspaceConnections) {
     workspaceConnections.clearAll();
   } else {
@@ -510,6 +545,7 @@ const deleteTokens = async (): Promise<void> => {
   }
   refreshConfig();
   await stopDaemon();
+  await Promise.all(removed.map(host => slackWebConnections?.clearSession(host)));
   trayBridge.refreshMenu();
   snapshotBridge.emitAppSnapshotChanged('setup');
 };
@@ -528,12 +564,13 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('open-url', (event, url) => {
+    if (webTest) return;
     event.preventDefault();
     handleAppUrl(url);
   });
 
   app.on('second-instance', (_event, argv) => {
-    if (handleAppUrlFromArgv(argv)) return;
+    if (!webTest && handleAppUrlFromArgv(argv)) return;
 
     log('[App] Second instance attempted - focusing existing window');
     void windowLifecycle.showWindow();
@@ -545,105 +582,120 @@ if (!gotTheLock) {
     log(`[App] __dirname: ${__dirname}`);
 
     refreshConfig();
-    try {
-      const bundledPath = path.join(__dirname, 'telemetry-config.json');
-      const bundled: unknown = fs.existsSync(bundledPath)
-        ? JSON.parse(fs.readFileSync(bundledPath, 'utf8')) : {};
-      let autostartEnabled: boolean | undefined;
-      try { autostartEnabled = (await autoLaunchAdapter.getStatus()).enabled; } catch { /* Context is optional if OS settings are unavailable. */ }
-      telemetry = createHostTelemetry({
-        configStore,
-        configuration: resolveTelemetryConfiguration(bundled, process.env),
-        appVersion: app.getVersion(),
-        autostartEnabled,
-        systemVersion: process.getSystemVersion(),
-        runtimeContext: () => ({ daemon_ready: daemonReady, connected_workspaces: workspaceConnections?.list().filter(connection => connection.state === 'connected').length ?? 0,
-          configured_workspaces: workspaceConnections?.list().length ?? config.slackTokens?.length ?? 0 }),
-        readResourceUsage: () => {
-          const metrics = app.getAppMetrics();
-          return { cpu_percent: metrics.reduce((sum, metric) => sum + metric.cpu.percentCPUUsage, 0),
-            memory_mb: metrics.reduce((sum, metric) => sum + metric.memory.workingSetSize, 0) / 1024 };
-        },
-        warn: message => log(message),
-      });
-      telemetry.start();
-      if (process.env.SLACK_STATUS_BOT_POSTHOG_DIAGNOSTIC_TEST === '1') {
-        const resultPath = process.env.SLACK_STATUS_BOT_DIAGNOSTIC_RESULT;
-        if (!resultPath) throw new Error('Synthetic diagnostic result path missing');
-        void runDiagnosticScenario(telemetry, configStore).then(result => {
-          fs.writeFileSync(resultPath, JSON.stringify(result));
-        }).catch(() => {
-          fs.writeFileSync(resultPath, JSON.stringify({ error: 'Synthetic diagnostics failed' }));
-        });
-      }
-      if (process.env.SLACK_STATUS_BOT_POSTHOG_CONNECTION_TEST === '1') {
-        const resultPath = process.env.SLACK_STATUS_BOT_CONNECTION_RESULT;
-        if (!resultPath) throw new Error('Synthetic connection result path missing');
-        void runConnectionScenario(telemetry, configStore).then(result => {
-          fs.writeFileSync(resultPath, JSON.stringify(result));
-        }).catch(() => {
-          fs.writeFileSync(resultPath, JSON.stringify({ error: 'Synthetic connections failed' }));
-        });
-      }
-      registerTelemetryIpcHandlers(ipcMain, telemetry);
-    } catch {
-      log('[Telemetry] Collection unavailable; app startup continues.');
-    }
-    try {
-      const connections = new WorkspaceConnections({
-        directory: app.getPath('userData'),
-        config: configStore,
-        encryption: safeStorage,
-        verify: verifySlackToken,
-        telemetry: telemetry ?? undefined,
-      });
-      await connections.migrate();
-      workspaceConnections = connections;
-      slackOAuth = new NativeSlackOAuth({
-        connections,
-        telemetry: telemetry ?? undefined,
-        openExternal: url => shell.openExternal(url).then(() => undefined),
-        exchange: exchangeSlackCode,
-        verify: verifySlackToken,
-        onConnected: async () => {
-          refreshConfig();
-          if (appStartupComplete) {
-            if (config.slackTokens?.length) await restartDaemon(config.slackTokens);
-            else await stopDaemon();
-          }
-          snapshotBridge.emitAppSnapshotChanged('setup');
-        },
-        onReconnectRequired: teamId => {
-          const name = connections.list().find(connection => connection.teamId === teamId)?.teamName || teamId;
-          const notification = { title: 'Slack connection needs attention',
-            body: `Reconnect ${name} in Slack Status Bot settings` };
-          if (process.platform === 'darwin') showMacosNotification(notification, log);
-          else if (Notification.isSupported()) new Notification(notification).show();
-        },
-        onRenewalOutcome: (teamId, outcome) => log(`[Connections] ${teamId}: ${outcome}`),
-        onResult: message => {
-          oauthMessage = message;
-          snapshotBridge.emitAppSnapshotChanged('setup');
-        },
-      });
+    // The test profile is isolated from API credentials and OS integration.
+    if (!webTest) {
       try {
-        await slackOAuth.renewDue();
+        slackWebConnections = new SlackWebConnections(app.getPath('userData'));
       } catch {
-        log('[Connections] Startup renewal unavailable');
+        log('[Connections] Slack web workspace settings could not be read');
+        dialog.showErrorBox('Slack web connections need attention', 'The existing web workspace settings could not be read.');
       }
-      refreshConfig();
-      retryPendingConnections();
-    } catch (error) {
-      workspaceConnectionError = error instanceof Error ? error.message : String(error);
-      log(`[Connections] Migration unavailable: ${workspaceConnectionError}`);
-      dialog.showErrorBox('Slack connections need attention', workspaceConnectionError);
+      try {
+        const bundledPath = path.join(__dirname, 'telemetry-config.json');
+        const bundled: unknown = fs.existsSync(bundledPath)
+          ? JSON.parse(fs.readFileSync(bundledPath, 'utf8')) : {};
+        let autostartEnabled: boolean | undefined;
+        try { autostartEnabled = (await autoLaunchAdapter.getStatus()).enabled; } catch { /* Context is optional if OS settings are unavailable. */ }
+        telemetry = createHostTelemetry({
+          configStore,
+          configuration: resolveTelemetryConfiguration(bundled, process.env),
+          appVersion: app.getVersion(),
+          autostartEnabled,
+          systemVersion: process.getSystemVersion(),
+          runtimeContext: () => ({ daemon_ready: daemonReady, connected_workspaces: listedConnections().filter(connection => connection.state === 'connected').length,
+            configured_workspaces: listedConnections().length || (config.slackTokens?.length ?? 0) }),
+          readResourceUsage: () => {
+            const metrics = app.getAppMetrics();
+            return { cpu_percent: metrics.reduce((sum, metric) => sum + metric.cpu.percentCPUUsage, 0),
+              memory_mb: metrics.reduce((sum, metric) => sum + metric.memory.workingSetSize, 0) / 1024 };
+          },
+          warn: message => log(message),
+        });
+        telemetry.start();
+        if (process.env.SLACK_STATUS_BOT_POSTHOG_DIAGNOSTIC_TEST === '1') {
+          const resultPath = process.env.SLACK_STATUS_BOT_DIAGNOSTIC_RESULT;
+          if (!resultPath) throw new Error('Synthetic diagnostic result path missing');
+          void runDiagnosticScenario(telemetry, configStore).then(result => {
+            fs.writeFileSync(resultPath, JSON.stringify(result));
+          }).catch(() => {
+            fs.writeFileSync(resultPath, JSON.stringify({ error: 'Synthetic diagnostics failed' }));
+          });
+        }
+        if (process.env.SLACK_STATUS_BOT_POSTHOG_CONNECTION_TEST === '1') {
+          const resultPath = process.env.SLACK_STATUS_BOT_CONNECTION_RESULT;
+          if (!resultPath) throw new Error('Synthetic connection result path missing');
+          void runConnectionScenario(telemetry, configStore).then(result => {
+            fs.writeFileSync(resultPath, JSON.stringify(result));
+          }).catch(() => {
+            fs.writeFileSync(resultPath, JSON.stringify({ error: 'Synthetic connections failed' }));
+          });
+        }
+        registerTelemetryIpcHandlers(ipcMain, telemetry);
+      } catch {
+        log('[Telemetry] Collection unavailable; app startup continues.');
+      }
+      try {
+        const connections = new WorkspaceConnections({
+          directory: app.getPath('userData'),
+          config: configStore,
+          encryption: safeStorage,
+          verify: verifySlackToken,
+          telemetry: telemetry ?? undefined,
+        });
+        await connections.migrate();
+        workspaceConnections = connections;
+        slackOAuth = new NativeSlackOAuth({
+          connections,
+          telemetry: telemetry ?? undefined,
+          openExternal: url => shell.openExternal(url).then(() => undefined),
+          exchange: exchangeSlackCode,
+          verify: verifySlackToken,
+          canConnectWorkspace: teamId => !slackWebConnections?.has(teamId),
+          onConnected: async () => {
+            refreshConfig();
+            if (appStartupComplete) {
+              if (hasConnections()) await restartDaemon(config.slackTokens ?? []);
+              else await stopDaemon();
+            }
+            snapshotBridge.emitAppSnapshotChanged('setup');
+          },
+          onReconnectRequired: teamId => {
+            const name = connections.list().find(connection => connection.teamId === teamId)?.teamName || teamId;
+            const notification = { title: 'Slack connection needs attention',
+              body: `Reconnect ${name} in Slack Status Bot settings` };
+            if (process.platform === 'darwin') showMacosNotification(notification, log);
+            else if (Notification.isSupported()) new Notification(notification).show();
+          },
+          onRenewalOutcome: (teamId, outcome) => log(`[Connections] ${teamId}: ${outcome}`),
+          onResult: message => {
+            oauthMessage = message;
+            snapshotBridge.emitAppSnapshotChanged('setup');
+          },
+        });
+        try {
+          await slackOAuth.renewDue();
+        } catch {
+          log('[Connections] Startup renewal unavailable');
+        }
+        refreshConfig();
+        retryPendingConnections();
+      } catch (error) {
+        workspaceConnectionError = error instanceof Error ? error.message : String(error);
+        log(`[Connections] Migration unavailable: ${workspaceConnectionError}`);
+        dialog.showErrorBox('Slack connections need attention', workspaceConnectionError);
+      }
+      if (!workspaceSetupTest) registerAppProtocol();
+      handleAppUrlFromArgv(process.argv);
+
     }
-    registerAppProtocol();
-    handleAppUrlFromArgv(process.argv);
 
     registerMainIpcHandlers(ipcMain, {
       getConfig: () => config,
-      getWorkspaceConnections: () => workspaceConnections?.list() || [],
+      getWorkspaceConnections: () => webTest ? [{
+        teamId: webTest.workspace.teamId, teamName: webTest.workspace.teamName, userId: null, userName: null,
+        state: webTestNeedsSignIn ? 'auth-required' : 'connected', canReconnect: true,
+        mode: 'web',
+      }] : listedConnections(),
       getWorkspaceConnectionError: () => workspaceConnectionError,
       getOAuthMessage: () => oauthMessage,
       openSetupLink: async link => {
@@ -653,15 +705,49 @@ if (!gotTheLock) {
         }
         await slackOAuth.handleUrl(link);
       },
+      connectWebWorkspace: async address => {
+        if (!slackWebConnections) throw new Error('Slack web setup is unavailable');
+        const teamId = await slackWebConnections.connect(address, id =>
+          !(workspaceConnections?.list().some(connection => connection.teamId === id)));
+        if (!teamId) return false;
+        if (daemon) await daemon.updateWebConnections(webWorkspaces());
+        else await restartDaemon(config.slackTokens ?? []);
+        await daemon?.resumeWebWorkspace(teamId);
+        snapshotBridge.emitAppSnapshotChanged('setup');
+        return true;
+      },
       reconnectWorkspace: async teamId => {
+        if (webTest) {
+          if (teamId !== webTest.workspace.teamId || !daemon) throw new Error('Slack web test connection is unavailable');
+          await webTest.signIn();
+          if (!await daemon.resumeWebWorkspace(teamId)) throw new Error('Could not verify bloggerbutze after sign-in');
+          webTestNeedsSignIn = false;
+          snapshotBridge.emitAppSnapshotChanged('setup');
+          return;
+        }
+        if (slackWebConnections?.has(teamId)) {
+          if (!await slackWebConnections.reconnect(teamId)) return;
+          if (!daemon || !await daemon.resumeWebWorkspace(teamId)) throw new Error('Could not verify the Slack workspace after sign-in');
+          snapshotBridge.emitAppSnapshotChanged('setup');
+          return;
+        }
         if (!slackOAuth) throw new Error('Slack connections are unavailable');
         await slackOAuth.reconnect(teamId);
       },
+      retryWorkspaceDelivery: async teamId => {
+        if (!daemon || !webWorkspaces().some(workspace => workspace.teamId === teamId)) {
+          throw new Error('Slack web workspace is unavailable');
+        }
+        return daemon.resumeWebWorkspace(teamId);
+      },
       removeWorkspace: async teamId => {
-        if (!slackOAuth || !slackOAuth.removeWorkspace(teamId)) throw new Error('Workspace connection not found');
+        const webHost = slackWebConnections?.remove(teamId);
+        if (!webHost && (!slackOAuth || !slackOAuth.removeWorkspace(teamId))) throw new Error('Workspace connection not found');
         refreshConfig();
-        if (config.slackTokens?.length) await restartDaemon(config.slackTokens);
+        if (webHost && daemon && hasConnections()) await daemon.updateWebConnections(webWorkspaces());
+        else if (hasConnections()) await restartDaemon(config.slackTokens ?? []);
         else await stopDaemon();
+        if (webHost) await slackWebConnections?.clearSession(webHost);
         trayBridge.refreshMenu();
         snapshotBridge.emitAppSnapshotChanged('setup');
       },
@@ -683,21 +769,26 @@ if (!gotTheLock) {
       setLogLevel,
       getLogLevel: () => currentLogLevel,
       telemetry: telemetry ?? undefined,
-      setAutoLaunch: enabled => autoLaunchAdapter.setEnabled(enabled),
-      getAutoLaunch: () => autoLaunchAdapter.getStatus(),
+      setAutoLaunch: async enabled => {
+        if (webTest || workspaceSetupTest) throw new Error('Auto-launch is unavailable in the Slack web test');
+        return autoLaunchAdapter.setEnabled(enabled);
+      },
+      getAutoLaunch: () => webTest || workspaceSetupTest ? Promise.resolve({ enabled: false, verified: false }) : autoLaunchAdapter.getStatus(),
       logStatusBridgeInfo,
       logStatusBridgeError,
     });
 
     windowLifecycle.createWindow({ showOnReady: !externalStatusLaunchRequested });
     trayBridge.createTray();
-    updateBridge.setupUpdateListeners();
-    updateIntervalId = updateBridge.startScheduledChecks();
-    renewalTimer = setInterval(renewWorkspaceConnections, 60_000);
+    if (!webTest && !workspaceSetupTest) {
+      updateBridge.setupUpdateListeners();
+      updateIntervalId = updateBridge.startScheduledChecks();
+      renewalTimer = setInterval(renewWorkspaceConnections, 60_000);
+    }
     powerMonitor.on('resume', onResume);
 
     try {
-      if (hasConfiguredTokens()) {
+      if (hasConnections()) {
         await restartDaemon(config.slackTokens || []);
       }
     } catch (error) {
@@ -744,9 +835,10 @@ if (!gotTheLock) {
     }
 
     // Stop new automation immediately while telemetry gets its bounded best-effort flush.
-    void stopDaemon().catch(error => {
+    const stopping = stopDaemon().catch(error => {
       console.error('Error stopping daemon:', error);
     });
+    if (webWorkspaces().length) await stopping;
     telemetry?.capture('runtime_state', { reason: 'shutdown', state: 'stopped' });
     await telemetry?.shutdown();
     shutdownComplete = true;

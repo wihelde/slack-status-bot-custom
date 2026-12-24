@@ -4,18 +4,22 @@ export interface AppStatusSnapshot {
   emoji: string;
   text: string;
   stateCheckValue: string;
+  confirmed?: boolean;
 }
+
+export type WorkspaceConnectionIssue = 'reauthentication-required' | 'workspace-mismatch' | 'unrecognized-ui' | 'unconfirmed' | 'unavailable';
 
 export interface WorkspaceStatusSnapshot {
   teamId: string | null;
   teamName: string | null;
   userName: string | null;
   health: 'reachable' | 'unavailable';
+  connectionIssue?: WorkspaceConnectionIssue;
   profile: { status_emoji: string; status_text: string; status_expiration?: number } | null;
   delivery: {
     profile?: 'delivered' | 'failed';
     presence?: 'delivered' | 'failed';
-    dnd?: 'delivered' | 'failed';
+    dnd?: 'delivered' | 'failed' | 'skipped';
   };
 }
 
@@ -38,6 +42,11 @@ export interface AppUpdateSnapshot {
 export interface AppSetupSnapshot {
   tokensConfigured: boolean;
   isFirstRun: boolean;
+}
+
+export interface LocalAppSnapshot extends AppSetupSnapshot {
+  appVersion: string;
+  daemonRunning: boolean;
 }
 
 export interface AppMetadataSnapshot {

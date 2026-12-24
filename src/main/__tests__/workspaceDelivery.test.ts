@@ -285,6 +285,7 @@ describe('Shared Status delivery across Workspace Connections', () => {
   });
 
   it('uses a fresh empty reference after holiday expiry instead of replaying the holiday', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 8, 26, 12).getTime());
     const profiles = new Map<string, { status_emoji: string; status_text: string; status_expiration?: number }>();
     const posts: Array<{ token: string; profile: { status_emoji: string; status_expiration: number } }> = [];
     const post = vi.fn(async (url: string, body: { profile?: { status_emoji: string; status_text: string;
@@ -360,6 +361,7 @@ describe('Shared Status delivery across Workspace Connections', () => {
   });
 
   it('catches up an offline workspace to the cleared status after a holiday expires', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 8, 26, 12).getTime());
     expectConsoleMessages('error', [
       workspaceAProfileFailure,
       /^\[[^\]]+\] \[ERROR\] \[statusManager\] Could not set holiday status: 26\.09\.2026$/,

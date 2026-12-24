@@ -4,7 +4,7 @@ import { render, screen, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import App from '../App';
 import { IPCService } from '../services/ipcService';
-import type { AppSnapshot, AppSnapshotRefreshSignal } from '../contracts/appSnapshot';
+import type { AppSnapshotRefreshSignal, LocalAppSnapshot } from '../contracts/appSnapshot';
 
 // Mock IPCService
 vi.mock('../services/ipcService');
@@ -27,29 +27,11 @@ vi.mock('../pages/Settings', () => ({
 }));
 
 describe('App - First Run Integration', () => {
-  const createAppSnapshot = (overrides: Partial<AppSnapshot> = {}): AppSnapshot => ({
-    app: {
-      version: '2.0.1',
-    },
-    status: {
-      emoji: '',
-      text: '',
-      stateCheckValue: '',
-    },
-    daemon: { running: true },
-    sources: {
-      spotify: { name: 'spotify', enabled: true, isActive: false },
-      appleMusic: { name: 'appleMusic', enabled: true, isActive: false },
-      youtubeMusic: { name: 'youtubeMusic', enabled: true, isActive: false },
-      zoom: { name: 'zoom', enabled: true, isActive: false },
-      teams: { name: 'teams', enabled: true, isActive: false },
-      huddle: { name: 'huddle', enabled: true, isActive: false },
-    },
-    update: null,
-    setup: {
-      tokensConfigured: true,
-      isFirstRun: false,
-    },
+  const createSetupSnapshot = (overrides: Partial<LocalAppSnapshot> = {}): LocalAppSnapshot => ({
+    appVersion: '2.0.1',
+    daemonRunning: true,
+    tokensConfigured: true,
+    isFirstRun: false,
     ...overrides,
   });
 
@@ -58,10 +40,11 @@ describe('App - First Run Integration', () => {
   });
 
   it('should show FirstRunDialog when isFirstRun is true', async () => {
-    const mockIPCService = IPCService as any;
-    mockIPCService.getAppSnapshot = vi.fn().mockResolvedValue(
-      createAppSnapshot({
-        setup: { tokensConfigured: false, isFirstRun: true },
+    const mockIPCService = vi.mocked(IPCService);
+    mockIPCService.getSetupSnapshot = vi.fn().mockResolvedValue(
+      createSetupSnapshot({
+        tokensConfigured: false,
+        isFirstRun: true,
       })
     );
     mockIPCService.onAppSnapshotChanged = vi.fn(() => () => {});
@@ -77,8 +60,8 @@ describe('App - First Run Integration', () => {
   });
 
   it('should show Dashboard when isFirstRun is false', async () => {
-    const mockIPCService = IPCService as any;
-    mockIPCService.getAppSnapshot = vi.fn().mockResolvedValue(createAppSnapshot());
+    const mockIPCService = vi.mocked(IPCService);
+    mockIPCService.getSetupSnapshot = vi.fn().mockResolvedValue(createSetupSnapshot());
     mockIPCService.onAppSnapshotChanged = vi.fn(() => () => {});
 
     render(<App />);
@@ -92,10 +75,11 @@ describe('App - First Run Integration', () => {
   });
 
   it('should hide FirstRunDialog when onComplete is called', async () => {
-    const mockIPCService = IPCService as any;
-    mockIPCService.getAppSnapshot = vi.fn().mockResolvedValue(
-      createAppSnapshot({
-        setup: { tokensConfigured: false, isFirstRun: true },
+    const mockIPCService = vi.mocked(IPCService);
+    mockIPCService.getSetupSnapshot = vi.fn().mockResolvedValue(
+      createSetupSnapshot({
+        tokensConfigured: false,
+        isFirstRun: true,
       })
     );
     mockIPCService.onAppSnapshotChanged = vi.fn(() => () => {});
@@ -120,23 +104,24 @@ describe('App - First Run Integration', () => {
     });
   });
 
-  it('should bootstrap the app shell from the shared app snapshot', async () => {
-    const mockIPCService = IPCService as any;
-    mockIPCService.getAppSnapshot = vi.fn().mockResolvedValue(createAppSnapshot());
+  it('bootstraps the app shell without reading Slack status', async () => {
+    const mockIPCService = vi.mocked(IPCService);
+    mockIPCService.getSetupSnapshot = vi.fn().mockResolvedValue(createSetupSnapshot());
     mockIPCService.onAppSnapshotChanged = vi.fn(() => () => {});
 
     render(<App />);
 
     await waitFor(() => {
-      expect(mockIPCService.getAppSnapshot).toHaveBeenCalled();
+      expect(screen.getByText('Active')).toBeInTheDocument();
+      expect(IPCService.getAppSnapshot).not.toHaveBeenCalled();
     });
   });
 
   it('should handle app snapshot errors gracefully', async () => {
     const diagnostic = expectConsoleMessages('error', [/^Error loading app snapshot:$/],
       'Snapshot-Abfrage schlägt absichtlich fehl; Dashboard bleibt erreichbar.');
-    const mockIPCService = IPCService as any;
-    mockIPCService.getAppSnapshot = vi.fn().mockRejectedValue(new Error('snapshot failed'));
+    const mockIPCService = vi.mocked(IPCService);
+    mockIPCService.getSetupSnapshot = vi.fn().mockRejectedValue(new Error('snapshot failed'));
     mockIPCService.onAppSnapshotChanged = vi.fn(() => () => {});
 
     render(<App />);
@@ -151,9 +136,9 @@ describe('App - First Run Integration', () => {
   });
 
   it('should show loading state initially', async () => {
-    const mockIPCService = IPCService as any;
-    mockIPCService.getAppSnapshot = vi.fn(() =>
-      new Promise(resolve => setTimeout(() => resolve(createAppSnapshot()), 100))
+    const mockIPCService = vi.mocked(IPCService);
+    mockIPCService.getSetupSnapshot = vi.fn(() =>
+      new Promise(resolve => setTimeout(() => resolve(createSetupSnapshot()), 100))
     );
     mockIPCService.onAppSnapshotChanged = vi.fn(() => () => {});
 
@@ -169,16 +154,17 @@ describe('App - First Run Integration', () => {
   });
 
   it('should refresh first-run and daemon state from snapshot change notifications', async () => {
-    const mockIPCService = IPCService as any;
+    const mockIPCService = vi.mocked(IPCService);
     let snapshotChangedCallback: ((signal: AppSnapshotRefreshSignal) => void) | undefined;
 
-    mockIPCService.getAppSnapshot = vi
+    mockIPCService.getSetupSnapshot = vi
       .fn()
-      .mockResolvedValueOnce(createAppSnapshot({ daemon: { running: false } }))
+      .mockResolvedValueOnce(createSetupSnapshot({ daemonRunning: false }))
       .mockResolvedValueOnce(
-        createAppSnapshot({
-          daemon: { running: true },
-          setup: { tokensConfigured: false, isFirstRun: true },
+        createSetupSnapshot({
+          daemonRunning: true,
+          tokensConfigured: false,
+          isFirstRun: true,
         })
       );
     mockIPCService.onAppSnapshotChanged = vi.fn((callback: (signal: AppSnapshotRefreshSignal) => void) => {

@@ -1,12 +1,29 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import '../styles/HolidayModal.css';
 import { CustomStatusConfig } from '../config/statusConfig';
+import { parseHolidayDate } from '../contracts/holidayDate';
 import { IPCService } from '../services/ipcService';
 
 interface HolidayModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSetHoliday: (returnDate: string) => Promise<void>;
+}
+
+const invalidHolidayDateMessage = 'The last holiday date must be today or later.';
+
+/** Format the preview from the calendar date that passed validation. */
+function formatHolidayPreview(lastHolidayDate: Date, message: string): string {
+  const weekday = lastHolidayDate.getDay();
+  const daysUntilBack = weekday === 5 ? 3 : weekday === 6 ? 2 : 1;
+  const backDate = new Date(lastHolidayDate);
+  backDate.setDate(backDate.getDate() + daysUntilBack);
+  const formattedDate = backDate.toLocaleDateString('de-DE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+  return `${message} (back on ${formattedDate})`;
 }
 
 /** Read the current controls so loading/disabled states stay out of the tab loop. */
@@ -26,6 +43,13 @@ const HolidayModal: React.FC<HolidayModalProps> = ({ isOpen, onClose, onSetHolid
   const [holidayConfig, setHolidayConfig] = useState<CustomStatusConfig | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const today = new Date();
+  const minDate = [
+    today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0'),
+  ].join('-');
+  const holidayDate = returnDate.split('-').reverse().join('.');
+  const parsedDate = parseHolidayDate(holidayDate);
+  const dateError = returnDate && !parsedDate ? invalidHolidayDateMessage : '';
 
   // Keep background controls out of keyboard navigation and return to the opener.
   useEffect(() => {
@@ -84,49 +108,18 @@ const HolidayModal: React.FC<HolidayModalProps> = ({ isOpen, onClose, onSetHolid
     }
   }, [isOpen]);
 
-  // Calculate preview text showing when they'll be back
-  const previewText = useMemo(() => {
-    if (!returnDate) return '';
-    
-    try {
-      const [year, month, day] = returnDate.split('-').map(Number);
-      const date = new Date(year, month - 1, day);
-      
-      // Get day of week (0 = Sunday, 5 = Friday, 6 = Saturday)
-      const dayOfWeekNum = date.getDay();
-      
-      let addDays = 1;
-      // Check if it's Friday (5), Saturday (6), or Sunday (0)
-      if (dayOfWeekNum === 5) { // Friday
-        addDays = 3; // Monday
-      } else if (dayOfWeekNum === 6) { // Saturday
-        addDays = 2; // Monday
-      } else if (dayOfWeekNum === 0) { // Sunday
-        addDays = 1; // Monday
-      }
-      
-      const backDate = new Date(date);
-      backDate.setDate(backDate.getDate() + addDays);
-      
-      // Format date as DD.MM.YYYY
-      const backDay = String(backDate.getDate()).padStart(2, '0');
-      const backMonth = String(backDate.getMonth() + 1).padStart(2, '0');
-      const backYear = backDate.getFullYear();
-      const backDateStr = `${backDay}.${backMonth}.${backYear}`;
-      
-      // Use the configured holiday message or default
-      const holidayMessage = holidayConfig?.message || 'strong vacationing';
-      return `${holidayMessage} (back on ${backDateStr})`;
-    } catch (err) {
-      return '';
-    }
-  }, [returnDate, holidayConfig]);
+  const previewText = parsedDate ? formatHolidayPreview(parsedDate, holidayConfig?.message || 'strong vacationing') : '';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
     if (!returnDate) {
-      setError('Please select a return date');
+      setError('Select the last holiday date.');
+      return;
+    }
+
+    if (!parseHolidayDate(holidayDate)) {
+      setError(invalidHolidayDateMessage);
       return;
     }
 
@@ -135,8 +128,7 @@ const HolidayModal: React.FC<HolidayModalProps> = ({ isOpen, onClose, onSetHolid
       // Move focus before disabling controls; Chromium otherwise blurs to the body.
       closeButtonRef.current?.focus();
       setLoading(true);
-      const [year, month, day] = returnDate.split('-');
-      await onSetHoliday(`${day}.${month}.${year}`);
+      await onSetHoliday(holidayDate);
       setReturnDate('');
       onClose();
     } catch (err) {
@@ -164,14 +156,21 @@ const HolidayModal: React.FC<HolidayModalProps> = ({ isOpen, onClose, onSetHolid
             <input
               id="returnDate"
               type="date"
+              min={minDate}
               value={returnDate}
-              onChange={(e) => setReturnDate(e.target.value)}
+              onChange={(e) => {
+                setReturnDate(e.target.value);
+                setError('');
+              }}
               className="date-input"
+              aria-invalid={dateError ? true : undefined}
+              aria-describedby={dateError ? 'holiday-date-error' : 'holiday-date-help'}
               disabled={loading}
             />
-            <small className="help-text">
+            <small id="holiday-date-help" className="help-text">
               The status expires after this date.
             </small>
+            {dateError && <div id="holiday-date-error" className="holiday-error-message" role="alert">{dateError}</div>}
           </div>
 
           {previewText && (
@@ -184,7 +183,7 @@ const HolidayModal: React.FC<HolidayModalProps> = ({ isOpen, onClose, onSetHolid
             </div>
           )}
 
-          {error && <div className="holiday-error-message" role="alert">{error}</div>}
+          {error && !dateError && <div className="holiday-error-message" role="alert">{error}</div>}
 
           <div className="modal-actions">
             <button
@@ -198,7 +197,7 @@ const HolidayModal: React.FC<HolidayModalProps> = ({ isOpen, onClose, onSetHolid
             <button
               type="submit"
               className="btn set-btn"
-              disabled={loading || !returnDate}
+              disabled={loading || !returnDate || !!dateError}
             >
               {loading ? 'Setting...' : 'Set Holiday'}
             </button>

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { StatusManager } from '../statusManager';
 import { SlackService } from '../slack';
 import { STATUS_MESSAGES, DayOfWeek } from '../../config/statusConfig';
@@ -285,6 +285,8 @@ describe('StatusManager', () => {
 
   describe('setHoliday()', () => {
     it('should mark holiday as manual activeSource and protected state', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 3, 14, 12).getTime());
+      onTestFinished(() => clock.mockRestore());
       const result = await statusManager.setHoliday('14.04.2026');
 
       expect(result).toBe(true);

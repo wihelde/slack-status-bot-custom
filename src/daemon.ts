@@ -5,16 +5,17 @@ import type { HostTelemetry } from './main/telemetry';
 import type { EntryPoint, ActionCategory } from './main/telemetryEvents';
 import { actionCategory } from './main/telemetryEvents';
 import { SlackService, type Operation } from './services/slack';
-import { SlackStatusExecutor } from './services/slackStatusExecutor';
+import { SlackStatusExecutor, type SlackStatusChange } from './services/slackStatusExecutor';
+import type { SlackWebWorkspace } from './services/slackWebDelivery';
 import { StatusManager } from './services/statusManager';
 import { POLL_INTERVALS, CustomStatusConfig, getDefaultStatusConfiguration, getOfflineStatusConfiguration, DEFAULT_OVERRIDABLE_PATTERNS } from './config/statusConfig';
-import { DEFAULT_SOURCE_ORDER, SourceName } from './config/sourceCatalog';
+import { DEFAULT_SOURCE_ORDER, MEETING_SOURCE_NAMES, SourceName } from './config/sourceCatalog';
 import { AppConfigStore, createAppConfigStore } from './config/appConfigStore';
 import { SourceArbitrationEngine } from './services/sources/sourceArbitrationEngine';
 import { SourceRegistry, type SubscribeMusicPlaybackChanges } from './services/sources/sourceRegistry';
 import { RuntimeOrchestrator } from './services/runtimeOrchestrator';
 import type { AppStatusChangedEvent } from './contracts/ipc';
-import type { WorkspaceStatusSnapshot } from './contracts/appSnapshot';
+import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from './contracts/appSnapshot';
 import { logger } from './utils/logger';
 import path from 'path';
 
@@ -28,6 +29,9 @@ export interface DaemonConfig {
   configStore?: AppConfigStore;
   onAppStateChanged?: (statusData: AppStatusChangedEvent) => void;
   onWorkspaceDeliveryChanged?: () => void;
+  webWorkspaceConnections?: SlackWebWorkspace[];
+  onWorkspaceReauthenticationRequired?: (teamId: string) => void;
+  onWebWorkspaceIssueChanged?: (teamId: string, issue?: WorkspaceConnectionIssue) => void;
   workspaceConnections?: Pick<WorkspaceStatusSnapshot, 'teamId' | 'teamName' | 'userName'>[];
 }
 
@@ -57,6 +61,12 @@ export class SlackStatusBotDaemon {
     this.workspaceConnections = config.workspaceConnections || [];
     this.slackExecutor = new SlackStatusExecutor(this.slackService);
     this.statusManager = new StatusManager(this.slackService, undefined, config.telemetry ? () => this.automationContext() : undefined);
+    if (config.webWorkspaceConnections?.length) {
+      this.checkWorkspaceModes(this.workspaceConnections);
+      this.slackService.configureWebDelivery(config.webWorkspaceConnections,
+        profile => this.statusManager.canChangeWebProfile(profile), config.onWorkspaceReauthenticationRequired,
+        config.onWebWorkspaceIssueChanged ?? config.onWorkspaceDeliveryChanged);
+    }
     this.sourceRegistry = new SourceRegistry(config.telemetry, config.sourceCommandRunner);
     this.sourceArbitrationEngine = new SourceArbitrationEngine();
     this.runtimeOrchestrator = new RuntimeOrchestrator({
@@ -160,17 +170,19 @@ export class SlackStatusBotDaemon {
       emoji: profile?.status_emoji || '',
       text: profile?.status_text || '',
       stateCheckValue: this.statusManager.getStatusCheckState().value,
+      confirmed: Boolean(profile),
     };
   }
 
   async getWorkspaceStatuses(): Promise<WorkspaceStatusSnapshot[]> {
     const observations = await this.slackService.observeWorkspaces();
-    return observations.map((observation, index) => ({
+    const api = observations.map((observation, index) => ({
       teamId: this.workspaceConnections[index]?.teamId || null,
       teamName: this.workspaceConnections[index]?.teamName || null,
       userName: this.workspaceConnections[index]?.userName || null,
       ...observation,
     }));
+    return this.config.webWorkspaceConnections?.length ? [...api, ...await this.slackService.observeWebWorkspaces()] : api;
   }
 
   async runCorrectionCycle(): Promise<void> {
@@ -191,7 +203,19 @@ export class SlackStatusBotDaemon {
     return this.runStatusOperation(() => this.performConnectionUpdate(tokens, connections));
   }
 
+  async updateWebConnections(workspaces: SlackWebWorkspace[]): Promise<void> {
+    await this.runStatusOperation(async () => {
+      if (workspaces.some(web => this.workspaceConnections.some(api => api.teamId === web.teamId))) {
+        throw new Error('Each Slack workspace can use only one delivery mode');
+      }
+      this.slackService.configureWebDelivery(workspaces, profile => this.statusManager.canChangeWebProfile(profile),
+        this.config.onWorkspaceReauthenticationRequired, this.config.onWebWorkspaceIssueChanged ?? this.config.onWorkspaceDeliveryChanged);
+      this.config.webWorkspaceConnections = workspaces;
+    });
+  }
+
   private async performConnectionUpdate(tokens: string[], connections: NonNullable<DaemonConfig['workspaceConnections']>): Promise<void> {
+    this.checkWorkspaceModes(connections);
     const observed = await this.slackExecutor.getProfile();
     const reference = observed && this.statusManager.isTrustedSharedProfile(observed) ? observed : null;
     if (observed && !reference && !this.slackService.matchesIntendedProfile(observed)) {
@@ -201,6 +225,36 @@ export class SlackStatusBotDaemon {
       connections.map(connection => connection.teamId), reference);
     this.workspaceConnections = connections;
     await this.slackService.synchronizeMissed();
+  }
+
+  private checkWorkspaceModes(connections: NonNullable<DaemonConfig['workspaceConnections']>): void {
+    if (this.config.webWorkspaceConnections?.some(web => connections.some(api => api.teamId === web.teamId))) {
+      throw new Error('Each Slack workspace can use only one delivery mode');
+    }
+  }
+
+  /** Recheck a web session and reconcile current sources after an explicit user action. */
+  async resumeWebWorkspace(teamId: string): Promise<boolean> {
+    return this.runStatusOperation(async () => {
+      try {
+        const holiday = this.statusManager.getActiveHolidayProfile();
+        if (!await this.slackService.resumeWebWorkspace(teamId, holiday)) return false;
+        const state = this.statusManager.getStatusCheckState();
+        if (state.userOwned || state.value === 'not working') return true;
+        const sources = await this.getSourceStatuses();
+        const winner = this.sourceArbitrationEngine.pickWinner(this.sourceOrder, sources);
+        const meetingActive = this.sourceArbitrationEngine.listActiveSources(MEETING_SOURCE_NAMES, sources).length > 0;
+        const winnerIsMeeting = winner && MEETING_SOURCE_NAMES.includes(winner.sourceName);
+        const dndAction = this.meetingDnd && meetingActive
+          ? winnerIsMeeting ? 'enable' : 'ignore'
+          : 'disable';
+        const change: SlackStatusChange = winner?.status.message ? {
+          emoji: winner.status.emoji || '', text: winner.status.message, dndAction, dndScope: 'meeting',
+        } : this.statusManager.getCurrentDayStatusChange();
+        await this.slackService.reconcileWebWorkspace(teamId, change);
+        return !this.slackService.webWorkspaceIssue(teamId);
+      } finally { this.onWorkspaceDeliveryChanged?.(); }
+    });
   }
 
   /**
@@ -221,7 +275,12 @@ export class SlackStatusBotDaemon {
    * Go online
    */
   async goOnline(entryPoint: EntryPoint = 'unknown'): Promise<boolean> {
-    return this.runManualOperation('online', entryPoint, () => this.statusManager.goOnline());
+    return this.runManualOperation('online', entryPoint, async () => {
+      const success = await this.statusManager.goOnline();
+      // Online releases the local manual status even when some workspaces did not receive it.
+      this.sourceArbitrationEngine.resetTrackingState(this.sourceRegistry.getSourceNames());
+      return success;
+    });
   }
 
   /**
@@ -246,8 +305,8 @@ export class SlackStatusBotDaemon {
   }
 
   private runManualOperation(action: ActionCategory, entry_point: EntryPoint, work: () => Promise<boolean>) {
-    if (!this.config.telemetry) return this.runStatusOperation(work);
-    const observation = { id: randomUUID(), epoch: this.config.telemetry.getCaptureEpoch(), startedAt: Date.now() };
+    if (!this.config.telemetry && !this.config.webWorkspaceConnections?.length) return this.runStatusOperation(work);
+    const observation = { id: randomUUID(), epoch: this.config.telemetry?.getCaptureEpoch() ?? null, startedAt: Date.now() };
     return this.runStatusOperation(() => this.slackService.runOperation({ trigger: 'manual', action, entry_point,
       meeting_dnd: this.meetingDnd, custom_status_count: this.statusManager.getCustomStatuses().length,
       protected_status: this.statusManager.getStatusCheckState().value === 'not working' }, work, observation));

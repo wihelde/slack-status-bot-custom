@@ -5,9 +5,13 @@ import type { HostTelemetry } from '../main/telemetry';
 import { telemetryEvents, emojiRejectionCode, rejectedEmoji } from '../main/telemetryEvents';
 import { z } from 'zod';
 
+import { SlackWebDelivery, type SlackWebDnd, type SlackWebWorkspace } from './slackWebDelivery';
+import type { SlackStatusChange } from './slackStatusExecutor';
+
 export type Operation = Omit<z.input<typeof telemetryEvents.status_operation>, 'outcome' | 'reason' | 'targeted_workspaces' | 'successful_workspaces' | 'duration_ms' | 'workspace_results' | 'operation_id'>;
 type Step = 'users.profile.set' | 'users.setPresence' | 'dnd.setSnooze' | 'dnd.endDnd';
 type Delivery = 'profile' | 'presence' | 'dnd';
+const DEFAULT_DND_MINUTES = 1440;
 type WorkspaceResult = z.output<typeof telemetryEvents.status_operation>['workspace_results'][number];
 type OperationState = {
   id: string;
@@ -20,13 +24,15 @@ type OperationState = {
 };
 const operationStorage = new AsyncLocalStorage<OperationState>();
 import { logger } from '../utils/logger';
-import type { WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
+import type { WorkspaceConnectionIssue, WorkspaceStatusSnapshot } from '../contracts/appSnapshot';
 
 export interface SlackProfile {
   status_emoji: string;
   status_text: string;
   huddle_state?: string;
   status_expiration?: number;
+  /** Existing Slack web preset without an observable absolute expiration time. */
+  status_expiration_preset?: string;
 }
 
 /**
@@ -37,6 +43,7 @@ export class SlackService {
   private lastAutomaticSkip: string | undefined;
   private axiosInstance: AxiosInstance;
   private tokens: string[];
+  private webDelivery?: SlackWebDelivery;
   private delivery: WorkspaceStatusSnapshot['delivery'][];
   private blockedReference: boolean[];
   private nextRetryAt: number[];
@@ -72,6 +79,67 @@ export class SlackService {
       timeout: 10000,
       baseURL: 'https://slack.com/api',
     });
+  }
+
+  configureWebDelivery(workspaces: SlackWebWorkspace[], canChangeProfile: (profile: SlackProfile) => boolean,
+    onReauthenticationRequired?: (teamId: string) => void,
+    onConnectionIssueChanged?: (teamId: string, issue?: WorkspaceConnectionIssue) => void): void {
+    if (!workspaces.length) {
+      this.webDelivery = undefined;
+      return;
+    }
+    if (this.webDelivery) {
+      this.webDelivery.reconfigure(workspaces);
+      return;
+    }
+    this.webDelivery = new SlackWebDelivery({ workspaces, canChangeProfile, onReauthenticationRequired, onConnectionIssueChanged,
+      onResult: (reference, delivery, outcome) => {
+        const state = this.currentOperation();
+        if (!state) return;
+        const result = state.results.get(reference) ?? { connection_ref: reference };
+        result[delivery] = outcome === 'delivered' ? 'success' : outcome;
+        state.results.set(reference, result);
+      },
+    });
+  }
+
+  observeWebWorkspaces(): Promise<WorkspaceStatusSnapshot[]> {
+    return this.webDelivery?.observe() ?? Promise.resolve([]);
+  }
+
+  resumeWebWorkspace(teamId: string, holiday?: SlackProfile): Promise<boolean> {
+    return this.webDelivery?.resume(teamId, holiday) ?? Promise.resolve(false);
+  }
+
+  webWorkspaceIssue(teamId: string): WorkspaceConnectionIssue | undefined {
+    return this.webDelivery?.issueFor(teamId);
+  }
+
+  /** Deliver only the freshly reconciled state to the workspace that just signed in. */
+  async reconcileWebWorkspace(teamId: string, change: SlackStatusChange): Promise<boolean> {
+    if (!this.webDelivery) return false;
+    const profile = await this.webDelivery.deliver({ kind: 'profile', profile: {
+      status_emoji: change.emoji, status_text: change.text, status_expiration: change.expiration ?? 0,
+    } }, false, teamId);
+    if (!profile) return false;
+    const presence = change.presence ? await this.webDelivery.deliver({ kind: 'presence', presence: change.presence }, false, teamId) : true;
+    const scope = change.dndScope;
+    const dnd = change.dndAction === 'enable'
+      ? await this.webDelivery.deliver({ kind: 'dnd', action: { kind: 'enable', minutes: DEFAULT_DND_MINUTES, scope } }, false, teamId)
+      : change.dndAction === 'disable'
+        ? await this.webDelivery.deliver({ kind: 'dnd', action: { kind: 'disable', scope } }, false, teamId)
+        : true;
+    return presence && dnd;
+  }
+
+  private async deliverToWorkspaceModes(runApi: () => Promise<boolean>, runWeb: (delivery: SlackWebDelivery, manual: boolean) => Promise<boolean>): Promise<boolean> {
+    if (!this.webDelivery) return runApi();
+    const manual = operationStorage.getStore()?.context.trigger === 'manual';
+    const results = await Promise.allSettled([
+      this.tokens.length ? runApi() : Promise.resolve(true),
+      runWeb(this.webDelivery, manual),
+    ]);
+    return results.every(result => result.status === 'fulfilled' && result.value);
   }
 
   reconfigure(tokens: string[], oldTeamIds: Array<string | null>, newTeamIds: Array<string | null>,
@@ -111,7 +179,7 @@ export class SlackService {
       this.intendedProfile = null;
       this.intendedPresence = null;
     }
-    if (!this.intendedProfile && referenceProfile &&
+    if (!this.intendedProfile && referenceProfile && !referenceProfile.status_expiration_preset &&
       (!referenceProfile.status_expiration || referenceProfile.status_expiration > Math.floor(Date.now() / 1000))) {
       this.intendedProfile = {
         status_emoji: referenceProfile.status_emoji,
@@ -129,7 +197,7 @@ export class SlackService {
   }
 
   matchesIntendedProfile(profile: SlackProfile): boolean {
-    return this.intendedProfile?.status_emoji === profile.status_emoji &&
+    return !profile.status_expiration_preset && this.intendedProfile?.status_emoji === profile.status_emoji &&
       this.intendedProfile.status_text === profile.status_text;
   }
 
@@ -158,6 +226,11 @@ export class SlackService {
    * Get current user profile (status emoji, status text)
    */
   async getProfile(): Promise<SlackProfile | null> {
+    const api = this.tokens.length || !this.webDelivery ? await this.getApiProfile() : null;
+    return api ?? (this.webDelivery?.referenceProfile() ?? null);
+  }
+
+  private async getApiProfile(): Promise<SlackProfile | null> {
     if (this.tokens.length === 0) {
       throw new Error('No Slack tokens configured');
     }
@@ -188,7 +261,14 @@ export class SlackService {
    * Set user profile (status emoji and text)
    * Sequential requests with delays to avoid rate limiting
    */
-  async setProfile(statusEmoji: string, statusText: string, statusExpiration: number = 0, statusRuleIndex?: number): Promise<boolean> {
+  setProfile(statusEmoji: string, statusText: string, statusExpiration = 0, statusRuleIndex?: number): Promise<boolean> {
+    return this.deliverToWorkspaceModes(
+      () => this.setApiProfile(statusEmoji, statusText, statusExpiration, statusRuleIndex),
+      (web, manual) => web.deliver({ kind: 'profile', profile: { status_emoji: statusEmoji, status_text: statusText, status_expiration: statusExpiration } }, manual),
+    );
+  }
+
+  private async setApiProfile(statusEmoji: string, statusText: string, statusExpiration: number, statusRuleIndex?: number): Promise<boolean> {
     if (this.tokens.length === 0) {
       throw new Error('No Slack tokens configured');
     }
@@ -364,7 +444,8 @@ export class SlackService {
         if (state.epoch !== null && state.epoch === this.telemetry?.getCaptureEpoch()) this.telemetry?.reportDiagnostic(error, { ...context, component: 'runtime', step: 'status_operation', operation_id: state.id }, [...this.tokens, ...state.sensitive]);
         throw error; // Observing an exception does not change its existing fatal/nonfatal behavior.
       } finally {
-        const workspaceResults = this.connectionRefs.map(connection_ref => state.results.get(connection_ref) ?? { connection_ref });
+        const connectionRefs = [...this.connectionRefs, ...(this.webDelivery?.references ?? [])];
+        const workspaceResults = connectionRefs.map(connection_ref => state.results.get(connection_ref) ?? { connection_ref });
         const completed = workspaceResults.filter(result => Object.values(result).includes('success') &&
           !Object.values(result).includes('failed') && !Object.values(result).includes('skipped')).length;
         const attempted = state.results.size > 0;
@@ -372,11 +453,11 @@ export class SlackService {
         const skipKey = !attempted && context.trigger !== 'manual' ? JSON.stringify({ epoch: state.epoch, ...decisionContext, reason: state.skipReason }) : undefined;
         const repeatedSkip = skipKey !== undefined && skipKey === this.lastAutomaticSkip;
         if (state.epoch !== null && state.epoch === this.telemetry?.getCaptureEpoch() && !repeatedSkip) this.telemetry.capture('status_operation', { ...context, operation_id: state.id,
-          outcome: unexpected ? 'failed' : !attempted ? 'skipped' : completed === this.tokens.length && success ? 'success' :
+          outcome: unexpected ? 'failed' : !attempted ? 'skipped' : completed === connectionRefs.length && success ? 'success' :
             workspaceResults.some(result => Object.values(result).includes('success')) ? 'partial' : 'failed',
-          reason: unexpected ? 'unexpected_error' : !this.tokens.length ? 'no_workspaces' : !attempted ? state.skipReason ?? (context.trigger === 'manual' ? 'invalid_action' : 'unchanged') :
-            completed === this.tokens.length && success ? 'delivered' : 'delivery_failed',
-          targeted_workspaces: attempted ? this.tokens.length : 0, successful_workspaces: completed,
+          reason: unexpected ? 'unexpected_error' : !connectionRefs.length ? 'no_workspaces' : !attempted ? state.skipReason ?? (context.trigger === 'manual' ? 'invalid_action' : 'unchanged') :
+            completed === connectionRefs.length && success ? 'delivered' : 'delivery_failed',
+          targeted_workspaces: attempted ? connectionRefs.length : 0, successful_workspaces: completed,
           workspace_results: workspaceResults.map(result => ({ profile: 'skipped', presence: 'skipped', dnd: 'skipped', ...result })), duration_ms: Math.max(0, Date.now() - started),
           ...(observation?.startedAt === undefined ? {} : { end_to_end_ms: Math.max(0, Date.now() - observation.startedAt),
             queue_wait_ms: Math.max(0, started - (observation.readyAt ?? observation.startedAt)) }),
@@ -495,7 +576,12 @@ export class SlackService {
    * Set user presence (auto/away)
    * Sequential requests with delays to avoid rate limiting
    */
-  async setPresence(presence: 'auto' | 'away'): Promise<boolean> {
+  setPresence(presence: 'auto' | 'away'): Promise<boolean> {
+    return this.deliverToWorkspaceModes(() => this.setApiPresence(presence),
+      (web, manual) => web.deliver({ kind: 'presence', presence }, manual));
+  }
+
+  private async setApiPresence(presence: 'auto' | 'away'): Promise<boolean> {
     if (this.tokens.length === 0) {
       throw new Error('No Slack tokens configured');
     }
@@ -580,7 +666,12 @@ export class SlackService {
    * Enable Do Not Disturb
    * Sequential requests with delays to avoid rate limiting
    */
-  async enableDND(minutes: number = 1440): Promise<boolean> {
+  enableDND(minutes = DEFAULT_DND_MINUTES, scope?: SlackWebDnd['scope']): Promise<boolean> {
+    return this.deliverToWorkspaceModes(() => this.enableApiDND(minutes),
+      (web, manual) => web.deliver({ kind: 'dnd', action: { kind: 'enable', minutes, scope } }, manual));
+  }
+
+  private async enableApiDND(minutes: number): Promise<boolean> {
     if (this.tokens.length === 0) {
       throw new Error('No Slack tokens configured');
     }
@@ -630,7 +721,12 @@ export class SlackService {
    * Disable Do Not Disturb
    * Sequential requests with delays to avoid rate limiting
    */
-  async disableDND(): Promise<boolean> {
+  disableDND(scope?: SlackWebDnd['scope']): Promise<boolean> {
+    return this.deliverToWorkspaceModes(() => this.disableApiDND(),
+      (web, manual) => web.deliver({ kind: 'dnd', action: { kind: 'disable', scope } }, manual));
+  }
+
+  private async disableApiDND(): Promise<boolean> {
     if (this.tokens.length === 0) {
       throw new Error('No Slack tokens configured');
     }

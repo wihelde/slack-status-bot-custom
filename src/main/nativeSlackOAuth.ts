@@ -13,6 +13,8 @@ interface Credentials {
   teamId?: string;
 }
 
+const webConnectionConflict = 'Remove the existing Slack web connection before connecting with a Slack app';
+
 interface PendingAuthorization extends SlackRegistration {
   state: string;
   verifier: string;
@@ -32,6 +34,7 @@ interface Options {
   openExternal: (url: string) => Promise<void>;
   exchange: (request: { code: string; clientId: string; verifier: string }) => Promise<Credentials>;
   verify: (token: string) => Promise<TokenVerification>;
+  canConnectWorkspace?: (teamId: string) => boolean;
   refresh?: typeof refreshSlackToken;
   onConnected: () => Promise<void> | void;
   onResult?: (message: string) => void;
@@ -228,6 +231,10 @@ export class NativeSlackOAuth {
 
   private async start(registration: SlackRegistration, flow: 'setup' | 'reconnect' = 'setup'): Promise<void> {
     buildSetupLink(registration);
+    if (registration.expectedTeamId && this.options.canConnectWorkspace?.(registration.expectedTeamId) === false) {
+      this.options.onResult?.(webConnectionConflict);
+      return;
+    }
     const key = registration.expectedTeamId || registration.clientId;
     const state = randomBytes(32).toString('base64url');
     const verifier = randomBytes(32).toString('base64url');
@@ -324,6 +331,11 @@ export class NativeSlackOAuth {
       if (attempt.expectedTeamId && identity.teamId !== attempt.expectedTeamId) {
         this.fail(attempt, new Error('Slack authorized a different workspace'), step, sensitive);
         this.options.onResult?.('Slack authorized a different workspace; connection unchanged');
+        return;
+      }
+      if (this.options.canConnectWorkspace?.(identity.teamId) === false) {
+        this.finish(attempt, 'cancelled', step, 'superseded');
+        this.options.onResult?.(webConnectionConflict);
         return;
       }
       if (this.latest.get(attempt.key) !== state || this.latestByClient.get(attempt.clientId) !== state ||

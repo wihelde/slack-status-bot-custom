@@ -151,7 +151,7 @@ export class WorkspaceConnections {
   }
 
   clearAll(): void {
-    this.assertSecureStorage();
+    if (this.entries.length) this.assertSecureStorage();
     this.entries = [];
     this.persist();
     this.options.config.clearSlackTokens();
@@ -192,6 +192,7 @@ export class WorkspaceConnections {
   }
 
   renewable(now: number): RenewableConnection[] {
+    if (!this.entries.length) return [];
     this.assertSecureStorage();
     return this.entries.flatMap(entry => {
       if (entry.state !== 'connected' || !entry.teamId || !entry.clientId ||
@@ -270,6 +271,7 @@ export class WorkspaceConnections {
   activeWorkspaceConnections(now = Date.now()): Array<{
     token: string; teamId: string | null; teamName: string | null; userName: string | null;
   }> {
+    if (!this.entries.length) return [];
     this.assertSecureStorage();
     const seen = new Set<string>();
     return this.entries.flatMap(entry => {
@@ -290,8 +292,9 @@ export class WorkspaceConnections {
   }
 
   private async verifyPending(): Promise<void> {
-    this.assertSecureStorage();
     const pending = this.entries.filter(entry => entry.state === 'unverified');
+    if (!pending.length) return;
+    this.assertSecureStorage();
     const epoch = this.options.telemetry?.getCaptureEpoch() ?? null;
     const results = await Promise.all(pending.map(async entry => {
       const started = Date.now();

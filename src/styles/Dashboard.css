@@ -66,6 +66,13 @@
   color: var(--muted);
 }
 
+:where(.dashboard) .status-freshness,
+:where(.dashboard) .workspace-confirmation {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 :where(.dashboard) .status-text {
   font-size: 20px;
   line-height: 1.35;
@@ -133,6 +140,21 @@
   color: var(--muted);
 }
 
+:where(.dashboard) .workspace-settings-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+:where(.dashboard) .workspace-settings-link:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+
 :where(.dashboard) .workspace-delivery {
   display: flex;
   flex-wrap: wrap;
@@ -147,6 +169,7 @@
 
 :where(.dashboard) .status-control {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -178,12 +201,25 @@
   color: var(--muted);
 }
 
-:where(.dashboard) .status-btn:hover {
+:where(.dashboard) .status-btn:hover:not(:disabled) {
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
 
-:where(.dashboard) .status-btn:active,
+:where(.dashboard) .status-btn:disabled {
+  background: var(--surface);
+  box-shadow: none;
+  color: var(--muted);
+  cursor: default;
+}
+
+:where(.dashboard) .presence-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+:where(.dashboard) .status-btn:active:not(:disabled),
 :where(.dashboard) .action-btn:active {
   transform: scale(0.98);
 }

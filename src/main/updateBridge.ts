@@ -2,6 +2,7 @@ import type { AppUpdateSnapshot } from '../contracts/appSnapshot';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { releaseVersion } from '../contracts/telemetry';
+import { compareVersionNumbers } from '../contracts/version.mjs';
 import type { HostTelemetry } from './telemetry';
 import type { telemetryEvents } from './telemetryEvents';
 
@@ -53,23 +54,7 @@ export interface UpdateBridge {
 }
 
 export function isNewerVersion(newVersion: string, currentVersion: string): boolean {
-  const newParts = newVersion.split('.').map(Number);
-  const currentParts = currentVersion.split('.').map(Number);
-
-  for (let index = 0; index < Math.max(newParts.length, currentParts.length); index += 1) {
-    const newPart = newParts[index] || 0;
-    const currentPart = currentParts[index] || 0;
-
-    if (newPart > currentPart) {
-      return true;
-    }
-
-    if (newPart < currentPart) {
-      return false;
-    }
-  }
-
-  return false;
+  return compareVersionNumbers(newVersion, currentVersion) > 0;
 }
 
 export function createUpdateBridge({

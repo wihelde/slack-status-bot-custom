@@ -23,6 +23,13 @@
     inset 0 1px light-dark(rgb(255 255 255 / 96%), rgb(229 250 252 / 9%));
 }
 
+.tab-btn {
+  padding: 9px 13px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
 :is(.tab-btn, .status-btn, .action-btn, .log-level-btn,
   .secondary-action, .slack-config .secondary-action,
   .refresh-btn, .copy-btn, .btn-secondary,

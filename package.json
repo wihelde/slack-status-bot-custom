@@ -1,6 +1,6 @@
 {
   "name": "slack-status-bot",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "description": "Cross-platform Slack Status Bot with Tray UI",
   "main": "dist/electron.js",
   "homepage": "./",
@@ -8,7 +8,7 @@
     "name": "Martin",
     "email": "slack-status-bot@wihel.de"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN README.md",
   "engines": {
     "npm": "12.2.3"
   },
@@ -55,7 +55,9 @@
     "cross-env": "^10.0.0",
     "electron": "^45.0.0",
     "electron-builder": "^26.5.0",
+    "entities": "^9.0.0",
     "jsdom": "^31.0.0",
+    "marked": "^18.0.5",
     "typescript": "^7.0.0",
     "vite": "^8.3.0",
     "vitest": "^5.0.0",
@@ -72,9 +74,12 @@
       "build/**/*",
       "dist/**/*.js",
       "dist/**/*.js.map",
+      "dist/contracts/version.mjs",
+      "dist/contracts/version.mjs.map",
       "dist/telemetry-config.json",
       "assets/**/*",
       "package.json",
+      "README.md",
       "node_modules/axios/**/*",
       "node_modules/electron-updater/**/*",
       "node_modules/posthog-node/**/*",

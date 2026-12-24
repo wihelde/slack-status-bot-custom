@@ -193,10 +193,11 @@ to introduce another variant. Incomplete legacy patterns are identified below.
 | --- | --- |
 | Semantic colors, system typeface, native color scheme | [src/index.css](src/index.css) |
 | Theme selection and persistence | [src/theme.ts](src/theme.ts) |
-| Shared button/panel materials and interaction overrides | [src/styles/Materials.css](src/styles/Materials.css) |
+| Shared tab controls, button/panel materials and interaction overrides | [src/styles/Materials.css](src/styles/Materials.css) |
 | Navigation, content shell and accessibility fallbacks | [src/App.css](src/App.css), [src/App.tsx](src/App.tsx) |
 | Dashboard entities, status, actions and source switches | [src/styles/Dashboard.css](src/styles/Dashboard.css), [src/pages/Dashboard.tsx](src/pages/Dashboard.tsx) |
 | Settings, preference rows and technical fields | [src/styles/Settings.css](src/styles/Settings.css), [src/pages/Settings.tsx](src/pages/Settings.tsx) |
+| Help navigation and bundled Markdown content | [src/styles/Help.css](src/styles/Help.css), [src/pages/Help.tsx](src/pages/Help.tsx) |
 | First-run preference and its native checkbox | [src/styles/FirstRunDialog.css](src/styles/FirstRunDialog.css), [src/components/FirstRunDialog.tsx](src/components/FirstRunDialog.tsx) |
 | Status fields, DND and weekday checkboxes | [src/styles/StatusConfigEditor.css](src/styles/StatusConfigEditor.css), [src/components/StatusConfigEditor.tsx](src/components/StatusConfigEditor.tsx) |
 | Focused date-entry dialog | [src/styles/HolidayModal.css](src/styles/HolidayModal.css), [src/components/HolidayModal.tsx](src/components/HolidayModal.tsx) |

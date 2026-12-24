@@ -28,6 +28,10 @@ export class CorrectionPolicy {
       return { action: 'skip', reason: 'missing-profile' };
     }
 
+    if (profile.status_expiration_preset) {
+      return { action: 'skip', reason: 'custom-user-status' };
+    }
+
     const emoji = profile.status_emoji;
     const text = profile.status_text;
     if (!emoji) {

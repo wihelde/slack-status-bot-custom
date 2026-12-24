@@ -1,12 +1,12 @@
 import { EventEmitter } from 'events';
 import { SlackService, SlackProfile, type Operation } from './slack';
-import { SlackStatusExecutor } from './slackStatusExecutor';
+import { SlackStatusExecutor, type SlackStatusChange } from './slackStatusExecutor';
 import { DayOfWeek, CustomStatusConfig, getDefaultStatusConfiguration, DEFAULT_OVERRIDABLE_PATTERNS, OverridableStatusPattern, STATUS_MESSAGES } from '../config/statusConfig';
 import { sourceName } from '../main/telemetryEvents';
 import type { AppStatusChangedEvent } from '../contracts/ipc';
 import { StatusDomain } from './statusDomain/statusDomain';
 import type { ManualAction } from './statusDomain/types';
-import { managedEmojis, protectedEmojis, sourceEmojiMap } from './statusDomain/constants';
+import { baseSlackEmoji, managedEmojis, protectedEmojis, sourceEmojiMap } from './statusDomain/constants';
 import { logger } from '../utils/logger';
 
 export interface StatusCheckState {
@@ -25,6 +25,7 @@ export class StatusManager extends EventEmitter {
   private slackService: SlackService;
   private slackExecutor: SlackStatusExecutor;
   private statusCheckState: StatusCheckState = { value: '' };
+  private lastHolidayProfile?: SlackProfile;
   private meetingDnd = true;
   private finalStatus: string = '';
   private allowedEmojis: Set<string> = new Set();
@@ -63,7 +64,7 @@ export class StatusManager extends EventEmitter {
    * Set profile cache (mainly for testing)
    */
   setProfileCache(profile: SlackProfile | null): void {
-    this.profileCache = profile;
+    this.profileCache = profile && this.configuredEmojiProfile(profile);
     this.profileCacheTime = Date.now();
   }
 
@@ -78,10 +79,16 @@ export class StatusManager extends EventEmitter {
     
     const profile = await this.slackExecutor.getProfile();
     if (profile) {
-      this.profileCache = profile;
-      this.profileCacheTime = now;
+      this.setProfileCache(profile);
     }
-    return profile;
+    return profile ? this.profileCache : null;
+  }
+
+  private configuredEmojiProfile(profile: SlackProfile): SlackProfile {
+    const base = baseSlackEmoji(profile.status_emoji);
+    return base !== profile.status_emoji && this.customStatuses.some(status =>
+      status.emoji === base && status.message === profile.status_text)
+      ? { ...profile, status_emoji: base } : profile;
   }
 
   /**
@@ -92,13 +99,34 @@ export class StatusManager extends EventEmitter {
   }
 
   isTrustedSharedProfile(profile: SlackProfile): boolean {
-    return (!profile.status_emoji && !profile.status_text) ||
-      managedEmojis.has(profile.status_emoji) || this.allowedEmojis.has(profile.status_emoji);
+    return !profile.status_expiration_preset && ((!profile.status_emoji && !profile.status_text) ||
+      managedEmojis.has(profile.status_emoji) || this.allowedEmojis.has(profile.status_emoji));
+  }
+
+  /** Apply the same rules to a web workspace’s freshly observed profile, including local protected statuses. */
+  canChangeWebProfile(profile: SlackProfile): boolean {
+    profile = this.configuredEmojiProfile(profile);
+    if (protectedEmojis.has(profile.status_emoji)) return false;
+    return this.statusDomain.canChangeStatus({ profile, state: this.statusCheckState,
+      allowedEmojis: this.allowedEmojis, overridablePatterns: this.overridablePatterns });
+  }
+
+  /** The current default plan can be delivered to one reconnected workspace without replaying old intent. */
+  getCurrentDayStatusChange(): SlackStatusChange {
+    const plan = this.statusDomain.getDayStatusPlan(this.getDayOfWeek(), this.customStatuses);
+    return { emoji: plan?.emoji ?? '', text: plan?.message ?? '', presence: plan?.presence ?? 'auto',
+      dndAction: plan?.enableDnd ? 'enable' : 'disable' };
+  }
+
+  /** The deliberate Holiday whose Away delivery can be retried while it remains protected. */
+  getActiveHolidayProfile(): SlackProfile | undefined {
+    const state = this.statusCheckState;
+    return state.value === 'not working' && !state.userOwned ? this.lastHolidayProfile : undefined;
   }
 
   async restoreProtectedStatusFromSlack(): Promise<boolean> {
     const profile = await this.getCachedProfile();
-    if (!profile || !protectedEmojis.has(profile.status_emoji)) {
+    if (!profile || profile.status_expiration_preset || !protectedEmojis.has(profile.status_emoji)) {
       return false;
     }
 
@@ -515,6 +543,11 @@ export class StatusManager extends EventEmitter {
         ? 'ignore' : actionPlan.dndAction,
     });
 
+    this.lastHolidayProfile = action.type === 'holiday' ? {
+      status_emoji: actionPlan.emoji,
+      status_text: actionPlan.message,
+      status_expiration: actionPlan.expiration,
+    } : undefined;
     this.finalStatus = actionPlan.message;
     this.invalidateProfileCache();
     this.statusCheckState.value = actionPlan.stateValue;

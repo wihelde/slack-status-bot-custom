@@ -106,6 +106,17 @@ describe('Workspace Connections migration', () => {
     expect(config.load().slackTokens).toEqual(['existing']);
   });
 
+  it('initializes a web-only profile without requesting access to API credential storage', async () => {
+    const config = createAppConfigStore({ configDir: directory });
+    const isEncryptionAvailable = vi.fn(() => false);
+    const store = new WorkspaceConnections({ directory, config,
+      encryption: { ...encrypted, isEncryptionAvailable }, verify: verifySlackToken });
+    await store.migrate();
+    expect(store.activeTokens()).toEqual([]);
+    expect(store.renewable(Date.now())).toEqual([]);
+    expect(isEncryptionAvailable).not.toHaveBeenCalled();
+  });
+
   it('replaces only the matching workspace when a new manual token is verified', async () => {
     const config = createAppConfigStore({ configDir: directory });
     config.updateSlackTokens(['old-a', 'token-b']);

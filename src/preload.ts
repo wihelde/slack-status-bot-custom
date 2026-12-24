@@ -10,9 +10,12 @@ const electronAPI: ElectronAPI = {
   getTokens: () => ipcRenderer.invoke(IPC_CHANNELS.getTokens),
   openSetupLink: link => ipcRenderer.invoke(IPC_CHANNELS.openSetupLink, link),
   reconnectWorkspace: teamId => ipcRenderer.invoke(IPC_CHANNELS.reconnectWorkspace, teamId),
+  retryWorkspaceDelivery: teamId => ipcRenderer.invoke(IPC_CHANNELS.retryWorkspaceDelivery, teamId),
+  connectWebWorkspace: address => ipcRenderer.invoke(IPC_CHANNELS.connectWebWorkspace, address),
   removeWorkspace: teamId => ipcRenderer.invoke(IPC_CHANNELS.removeWorkspace, teamId),
   deleteTokens: () => ipcRenderer.invoke(IPC_CHANNELS.deleteTokens),
   getAppSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.getAppSnapshot),
+  getSetupSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.getSetupSnapshot),
   onAppSnapshotChanged: callback => {
     const handler = (_event: unknown, signal: AppSnapshotRefreshSignal) => callback(signal);
     ipcRenderer.on(IPC_RENDERER_EVENTS.appSnapshotChanged, handler);
