@@ -24,7 +24,8 @@ app_checks:
     - node --version
     - npm --version
     - apt-get update
-    - apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1 dbus gnome-keyring libsecret-1-0
+    # The Help checks use Git to create fixtures and verify revision-pinned links.
+    - apt-get install -y --no-install-recommends git xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1 dbus gnome-keyring libsecret-1-0
   script:
     # The package test gets its runtime from electron-builder; skip the dev installer.
     - npm ci --ignore-scripts
