@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DayOfWeek, STATUS_MESSAGES } from '../../config/statusConfig';
 import { CorrectionPolicy } from '../statusDomain/correctionPolicy';
 import { DayStatusPlanner } from '../statusDomain/dayStatusPlanner';
@@ -122,6 +122,8 @@ describe('status domain boundaries', () => {
   });
 
   it('derives holiday manual action with expiration metadata', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 3, 14, 12).getTime());
+    onTestFinished(() => clock.mockRestore());
     const planner = new ManualStatusPlanner();
 
     const plan = planner.getManualActionPlan({
@@ -142,6 +144,8 @@ describe('status domain boundaries', () => {
   });
 
   it('derives holiday back date as the next day for non-Friday return dates', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2025, 10, 22, 12).getTime());
+    onTestFinished(() => clock.mockRestore());
     const planner = new ManualStatusPlanner();
 
     const plan = planner.getManualActionPlan({

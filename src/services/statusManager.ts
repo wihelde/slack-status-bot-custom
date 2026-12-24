@@ -25,6 +25,7 @@ export class StatusManager extends EventEmitter {
   private slackService: SlackService;
   private slackExecutor: SlackStatusExecutor;
   private statusCheckState: StatusCheckState = { value: '' };
+  private lastHolidayProfile?: SlackProfile;
   private meetingDnd = true;
   private finalStatus: string = '';
   private allowedEmojis: Set<string> = new Set();
@@ -115,6 +116,12 @@ export class StatusManager extends EventEmitter {
     const plan = this.statusDomain.getDayStatusPlan(this.getDayOfWeek(), this.customStatuses);
     return { emoji: plan?.emoji ?? '', text: plan?.message ?? '', presence: plan?.presence ?? 'auto',
       dndAction: plan?.enableDnd ? 'enable' : 'disable' };
+  }
+
+  /** The deliberate Holiday whose Away delivery can be retried while it remains protected. */
+  getActiveHolidayProfile(): SlackProfile | undefined {
+    const state = this.statusCheckState;
+    return state.value === 'not working' && !state.userOwned ? this.lastHolidayProfile : undefined;
   }
 
   async restoreProtectedStatusFromSlack(): Promise<boolean> {
@@ -536,6 +543,11 @@ export class StatusManager extends EventEmitter {
         ? 'ignore' : actionPlan.dndAction,
     });
 
+    this.lastHolidayProfile = action.type === 'holiday' ? {
+      status_emoji: actionPlan.emoji,
+      status_text: actionPlan.message,
+      status_expiration: actionPlan.expiration,
+    } : undefined;
     this.finalStatus = actionPlan.message;
     this.invalidateProfileCache();
     this.statusCheckState.value = actionPlan.stateValue;

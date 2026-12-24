@@ -8,6 +8,7 @@ import { createAppConfigStore } from '../../config/appConfigStore';
 import { SlackStatusBotDaemon } from '../../daemon';
 import type { SlackProfile } from '../../services/slack';
 import type { SlackWebWorkspaceTransport } from '../../services/slackWebDelivery';
+import { expectConsoleMessages } from '../../__tests__/helpers/expectedConsole';
 
 vi.mock('axios');
 
@@ -183,7 +184,31 @@ describe('Shared Status delivery through API and Slack web connections', () => {
     expect(await daemon.getWorkspaceStatuses()).toHaveLength(2);
   });
 
-  it('keeps Holiday active through the last day in both connection modes', async () => {
+  it('rejects a past Holiday before changing either workspace or status protection', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 12));
+    const spotify = { ...empty, status_emoji: STATUS_MESSAGES.SPOTIFY_EMOJI, status_text: 'Already playing' };
+    const api = mockApi(spotify);
+    const web = mockWeb(spotify);
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    expectConsoleMessages('error', [/Could not set holiday status: 03\.01\.2026$/],
+      'Ein vergangenes Urlaubsdatum wird vor der Zustellung abgewiesen.');
+
+    await expect(daemon.setHoliday('03.01.2026')).resolves.toBe(false);
+    expect(api).not.toHaveBeenCalled();
+    expect(web.setProfile).not.toHaveBeenCalled();
+    expect(web.setPresence).not.toHaveBeenCalled();
+    expect(web.setDnd).not.toHaveBeenCalled();
+    expect(await daemon.getSlackStatus()).toMatchObject({ text: 'Already playing', stateCheckValue: '' });
+    expect(await daemon.getWorkspaceStatuses()).toEqual([
+      expect.objectContaining({ teamId: 'TAPI', profile: spotify }),
+      expect.objectContaining({ teamId: 'TWEB', profile: spotify, health: 'reachable' }),
+    ]);
+  });
+
+  it.each([23, 24])('keeps Holiday active through December %i in both connection modes', async day => {
     vi.setSystemTime(new Date(2026, 11, 23, 12));
     const api = mockApi();
     const web = mockWeb();
@@ -191,10 +216,10 @@ describe('Shared Status delivery through API and Slack web connections', () => {
       configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
       webWorkspaceConnections: [{ ...webIdentity, transport: web }],
     });
-    const delivery = daemon.setHoliday('24.12.2026');
+    const delivery = daemon.setHoliday(`${day}.12.2026`);
     await vi.advanceTimersByTimeAsync(3000);
 
-    const midnight = new Date(2026, 11, 25).getTime() / 1000;
+    const midnight = new Date(2026, 11, day + 1).getTime() / 1000;
     expect(await delivery).toBe(true);
     expect(api.mock.calls.find(([url]) => url === '/users.profile.set')?.[1].profile).toMatchObject({
       status_emoji: STATUS_MESSAGES.HOLIDAY_EMOJI, status_expiration: midnight - 1,
@@ -202,10 +227,73 @@ describe('Shared Status delivery through API and Slack web connections', () => {
     expect(web.setProfile).toHaveBeenCalledWith(expect.objectContaining({
       status_emoji: STATUS_MESSAGES.HOLIDAY_EMOJI, status_expiration: midnight,
     }), empty);
+    expect(web.setPresence).toHaveBeenCalledExactlyOnceWith('away');
     expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({ teamId: 'TWEB',
-      delivery: expect.objectContaining({ profile: 'delivered' }), profile: expect.objectContaining({ status_expiration: midnight }),
+      delivery: expect.objectContaining({ profile: 'delivered', presence: 'delivered' }),
+      profile: expect.objectContaining({ status_expiration: midnight }),
     }));
   });
+
+  it('retries only the failed Away delivery for a web workspace that still has the active Holiday', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 12));
+    const api = mockApi();
+    const web = mockWeb();
+    web.setPresence.mockResolvedValueOnce({ kind: 'unconfirmed' });
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    expectConsoleMessages('error', [/Could not set holiday status: 24\.12\.2026$/],
+      'Das Slack-Profil wurde gesetzt, aber die erste Away-Zustellung ist unbestätigt.');
+
+    const delivery = daemon.setHoliday('24.12.2026');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await delivery).toBe(false);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({
+      teamId: 'TWEB', connectionIssue: 'unconfirmed', delivery: { profile: 'delivered', presence: 'failed', dnd: 'failed' },
+    }));
+    const apiWriteCount = api.mock.calls.length;
+
+    web.setPresence.mockResolvedValueOnce({ kind: 'unconfirmed' });
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(false);
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
+
+    expect(web.setPresence.mock.calls).toEqual([['away'], ['away'], ['away']]);
+    expect(web.setProfile).toHaveBeenCalledOnce();
+    expect(web.setDnd).not.toHaveBeenCalled();
+    expect(api.mock.calls).toHaveLength(apiWriteCount);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({
+      teamId: 'TWEB', health: 'reachable',
+      delivery: expect.objectContaining({ profile: 'delivered', presence: 'delivered' }),
+    }));
+  });
+
+  it.each(['changed', 'expired'] as const)('leaves the %s Holiday alone on Retry delivery', async reason => {
+    vi.setSystemTime(new Date(2026, 11, 23, 12));
+    const web = mockWeb();
+    web.setPresence.mockResolvedValueOnce({ kind: 'unconfirmed' });
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: [], webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    expectConsoleMessages('error', [/Could not set holiday status: 24\.12\.2026$/],
+      'Die unbestätigte Presence wird nur während des unveränderten, aktiven Urlaubs erneut gesetzt.');
+
+    expect(await daemon.setHoliday('24.12.2026')).toBe(false);
+    if (reason === 'changed') {
+      const [[holiday]] = web.setProfile.mock.calls;
+      web.readProfile.mockResolvedValue({
+        kind: 'ok', teamId: 'TWEB', value: { ...holiday, status_text: 'A different Holiday' },
+      });
+    } else {
+      vi.setSystemTime(new Date(2026, 11, 25, 0, 0, 1));
+    }
+
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
+    expect(web.setPresence).toHaveBeenCalledExactlyOnceWith('away');
+    expect(web.setProfile).toHaveBeenCalledOnce();
+    expect(web.setDnd).not.toHaveBeenCalled();
+  });
+
   it('pauses only an expired workspace, requests reauthentication once, and never retries its writes over the API', async () => {
     const api = mockApi();
     const web = mockWeb();

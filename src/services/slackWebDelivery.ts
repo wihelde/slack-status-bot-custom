@@ -120,10 +120,25 @@ export class SlackWebDelivery {
     return selected.length > 0 && results.every(Boolean);
   }
 
-  async resume(teamId: string): Promise<boolean> {
+  async resume(teamId: string, holiday?: SlackProfile): Promise<boolean> {
     const entry = this.entries.get(teamId);
     if (!entry) return false;
-    return this.enqueue(entry, async () => !!await this.read(entry, true));
+    return this.enqueue(entry, async () => {
+      const current = await this.read(entry, true);
+      if (!current) return false;
+
+      // Only retry the failed Away change for the same, still-active Holiday.
+      if (!holiday || entry.delivery.profile !== 'delivered' || entry.delivery.presence !== 'failed') return true;
+      const expected = webProfile(holiday);
+      if (!expected.status_expiration || expected.status_expiration * 1000 <= Date.now() ||
+          !matchesWebIntent(current, expected)) return true;
+
+      const confirmed = await this.request(entry, () => entry.connection.transport.setPresence('away'));
+      const result = confirmed ? 'delivered' : 'failed';
+      entry.delivery.presence = result;
+      this.options.onResult(entry.reference, 'presence', result);
+      return !!confirmed;
+    });
   }
 
   issueFor(teamId: string): WorkspaceConnectionIssue | undefined {

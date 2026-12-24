@@ -2,12 +2,15 @@ export type SlackWebPresence = 'auto' | 'away';
 
 export type SlackWebPresenceResult =
   | { kind: 'ok'; presence: SlackWebPresence }
+  | { kind: 'confirmed-mismatch' }
   | { kind: 'reauthentication-required' | 'workspace-mismatch' | 'unrecognized-ui' | 'unconfirmed' };
 
 interface SlackWebPresenceRequest {
   teamId: string;
   presence?: SlackWebPresence;
   waitMs?: number;
+  observationMs?: number;
+  settleMs?: number;
 }
 
 /** Read or change workspace availability via Slack’s visible profile menu in an isolated renderer. */
@@ -15,6 +18,8 @@ export async function slackWebPresencePage({
   teamId,
   presence,
   waitMs = 8000,
+  observationMs = 4000,
+  settleMs = 1000,
 }: SlackWebPresenceRequest): Promise<SlackWebPresenceResult> {
   const workspaceError = () => {
     const actual = /^\/client\/(T[A-Z0-9]+)(?:\/|$)/.exec(location.pathname)?.[1];
@@ -37,15 +42,31 @@ export async function slackWebPresencePage({
     element.click();
     return true;
   };
-  const wait = async <T>(lookup: () => T | undefined): Promise<T | undefined> => {
-    const deadline = Date.now() + waitMs;
+  const wait = async <T>(lookup: (finalSample: boolean) => T | undefined, timeoutMs = waitMs): Promise<T | undefined> => {
+    const deadline = performance.now() + timeoutMs;
     do {
       if (workspaceError()) return;
-      const result = lookup();
-      if (result !== undefined) return result;
-      if (Date.now() >= deadline) return;
-      await new Promise(resolve => setTimeout(resolve, 65));
+      const remaining = deadline - performance.now();
+      const result = lookup(remaining <= 0);
+      if (result !== undefined || remaining <= 0) return result;
+      await new Promise(resolve => setTimeout(resolve, Math.min(65, remaining)));
     } while (true);
+  };
+
+  /** Observe the whole window so a stale initial value or a delayed rollback can invalidate it. */
+  const observeAvailability = (lookup: () => HTMLElement | undefined) => {
+    let lastObserved: SlackWebPresence | undefined;
+    let observedSince = performance.now();
+    return wait(finalSample => {
+      const item = lookup();
+      const observed = item && current(item);
+      const now = performance.now();
+      if (observed !== lastObserved) {
+        lastObserved = observed;
+        observedSince = now;
+      }
+      if (finalSample && now - observedSince >= settleMs) return item;
+    }, observationMs);
   };
 
   const failure = workspaceError();
@@ -54,17 +75,19 @@ export async function slackWebPresencePage({
   if (!availability() && !click(await wait(profile))) {
     return { kind: workspaceError() ?? 'unrecognized-ui' };
   }
-  const item = await wait(availability);
-  if (!item) return { kind: workspaceError() ?? 'unrecognized-ui' };
+  if (!await wait(availability)) return { kind: workspaceError() ?? 'unrecognized-ui' };
+  const item = await observeAvailability(availability);
+  if (!item) return { kind: workspaceError() ?? 'unconfirmed' };
   const observed = current(item);
   if (!presence || presence === observed) return { kind: 'ok', presence: observed };
   if (!click(item)) return { kind: workspaceError() ?? 'unconfirmed' };
 
   let reopened = false;
-  const verified = await wait(() => {
+  const verified = await observeAvailability(() => {
     const updated = availability();
-    if (updated && current(updated) === presence) return presence;
     if (!updated && !reopened) reopened = click(profile());
+    return updated;
   });
-  return verified ? { kind: 'ok', presence: verified } : { kind: workspaceError() ?? 'unconfirmed' };
+  if (!verified) return { kind: workspaceError() ?? 'unconfirmed' };
+  return current(verified) === presence ? { kind: 'ok', presence } : { kind: 'confirmed-mismatch' };
 }

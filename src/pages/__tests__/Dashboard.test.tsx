@@ -194,6 +194,32 @@ describe('Dashboard', () => {
     });
   });
 
+  it('shows pending presence, blocks both presence buttons and offers connection recovery on failure', async () => {
+    let finishAway!: (success: boolean) => void;
+    vi.mocked(IPCService.goAway).mockReturnValueOnce(new Promise(resolve => { finishAway = resolve; }));
+    const openSettings = vi.fn();
+    render(<Dashboard onOpenSettings={openSettings} />);
+
+    const away = await screen.findByRole('button', { name: 'Away' });
+    const online = screen.getByRole('button', { name: 'Online' });
+    fireEvent.click(away);
+    expect(away).toHaveTextContent('Setting away…');
+    expect(away).toBeDisabled();
+    expect(online).toBeDisabled();
+    fireEvent.click(away);
+    fireEvent.click(online);
+    expect(IPCService.goAway).toHaveBeenCalledOnce();
+    expect(IPCService.goOnline).not.toHaveBeenCalled();
+
+    await act(async () => finishAway(false));
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Could not confirm the update');
+    fireEvent.click(within(alert).getByRole('button', { name: 'open Settings' }));
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(away).toBeEnabled();
+    expect(online).toBeEnabled();
+  });
+
   it('applies event-driven status changes and refreshes sources through the same renderer model', async () => {
     let snapshotChangedCallback: ((signal: AppSnapshotRefreshSignal) => void) | undefined;
 

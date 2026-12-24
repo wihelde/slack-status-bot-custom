@@ -107,8 +107,8 @@ export class SlackService {
     return this.webDelivery?.observe() ?? Promise.resolve([]);
   }
 
-  resumeWebWorkspace(teamId: string): Promise<boolean> {
-    return this.webDelivery?.resume(teamId) ?? Promise.resolve(false);
+  resumeWebWorkspace(teamId: string, holiday?: SlackProfile): Promise<boolean> {
+    return this.webDelivery?.resume(teamId, holiday) ?? Promise.resolve(false);
   }
 
   webWorkspaceIssue(teamId: string): WorkspaceConnectionIssue | undefined {

@@ -143,8 +143,14 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
     if (selfDm && page.pathname !== selfPath()) return 'workspace-mismatch';
   }
 
-  async function run<I>(action: (input: I) => Promise<PageResult>, input: I, selfDm = false): Promise<PageResult> {
+  async function run<I>(
+    action: (input: I) => Promise<PageResult>,
+    input: I,
+    { selfDm = false, deadline = Infinity }: { selfDm?: boolean; deadline?: number } = {},
+  ): Promise<PageResult> {
     if (loginWindow) return { kind: 'reauthentication-required' };
+    const remaining = () => deadline - performance.now();
+    if (remaining() <= 0) return { kind: 'unavailable' };
     const window = open(false);
     let activated = window.isVisible() || window.isFocused();
     const markActivated = () => { activated = true; };
@@ -152,18 +158,18 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
     window.on('focus', markActivated);
     const contents = window.webContents;
     try {
-      try { await bounded(contents.loadURL(`${slackAppOrigin}${selfDm ? selfPath() : clientPath}`), 20_000); }
+      try { await bounded(contents.loadURL(`${slackAppOrigin}${selfDm ? selfPath() : clientPath}`), Math.min(20_000, remaining())); }
       catch (error) {
         if (!/ERR_ABORTED/.test(String(error))) return { kind: checkLocation(contents.getURL(), selfDm) ?? 'unavailable' };
         await bounded((async () => {
           while (!window.isDestroyed() && contents.isLoadingMainFrame()) await new Promise(resolve => setTimeout(resolve, 125));
-        })(), 10_000);
+        })(), Math.min(10_000, remaining()));
       }
       const locationFailure = checkLocation(contents.getURL(), selfDm);
       if (locationFailure) return { kind: locationFailure };
-      if (activated) return { kind: 'unavailable' };
+      if (activated || remaining() <= 0) return { kind: 'unavailable' };
       const code = `(${action})(${JSON.stringify(input)})`;
-      const result = await bounded(contents.executeJavaScriptInIsolatedWorld(1001, [{ code }]), 45_000);
+      const result = await bounded(contents.executeJavaScriptInIsolatedWorld(1001, [{ code }]), Math.min(45_000, remaining()));
       if (activated || window.isVisible() || window.isFocused()) return { kind: 'unavailable' };
       const finalLocationFailure = checkLocation(contents.getURL(), selfDm);
       if (finalLocationFailure) return { kind: finalLocationFailure };
@@ -175,12 +181,12 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
       if (!locationFailure && /disposed|destroyed|navigated/i.test(String(error))) {
         // Slack can tear down the old renderer before committing its sign-in redirect.
         // Observe navigation only. Replaying a write here could apply it twice.
-        const deadline = Date.now() + 2_500;
-        do {
-          await new Promise(resolve => setTimeout(resolve, 125));
+        const redirectDeadline = Math.min(deadline, performance.now() + 2_500);
+        while (!locationFailure && performance.now() < redirectDeadline) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(125, redirectDeadline - performance.now())));
           if (window.isDestroyed() || activated) return { kind: 'unavailable' };
           locationFailure = checkLocation(contents.getURL(), selfDm);
-        } while (!locationFailure && Date.now() < deadline);
+        }
       }
       return { kind: locationFailure ?? 'unavailable' };
     }
@@ -206,8 +212,22 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
         return result.kind === 'ok' ? verified(result.profile) : failed(result.kind);
       },
       async setPresence(presence) {
-        const result = await run(slackWebPresencePage, { teamId, presence });
-        return result.kind === 'ok' && result.presence === presence ? verified(undefined) : failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
+        const maxAttempts = 3;
+        // All attempts share one budget so a slow web session does not hold up the status queue indefinitely.
+        const deadline = performance.now() + 30_000;
+        // A fresh window checks the state before every toggle. Retry only after a stable mismatch.
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          if (performance.now() >= deadline) break;
+          const result = await run(slackWebPresencePage, { teamId, presence }, { deadline });
+          if (result.kind === 'ok' && result.presence === presence) {
+            logger.info('[slack-web] Presence confirmed', { presence, attempt });
+            return verified(undefined);
+          }
+          if (result.kind === 'confirmed-mismatch') continue;
+          if (result.kind === 'unavailable' && performance.now() >= deadline) break;
+          return failed(result.kind === 'ok' ? 'unconfirmed' : result.kind);
+        }
+        return failed('unconfirmed');
       },
       async setDnd(action) {
         let result: PageResult;
@@ -228,7 +248,7 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
           }
           const minutes = Math.min(action.minutes, config.dndLimitMinutes ?? action.minutes);
           const expiresAt = Date.now() + minutes * 60_000;
-          result = await run(slackWebDndCommandPage, { teamId, conversationId, minutes }, true);
+          result = await run(slackWebDndCommandPage, { teamId, conversationId, minutes }, { selfDm: true });
           // The command can clear the composer before the current menu reflects the pause.
           // Read a fresh workspace window without sending the command again.
           if (result.kind === 'unrecognized-ui' && result.stage === 'pause-unverified') {

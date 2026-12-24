@@ -30,6 +30,9 @@ const Dashboard: React.FC<{ active?: boolean; onOpenSettings?: () => void }> = (
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
+  const [pendingPresence, setPendingPresence] = useState<'online' | 'away' | null>(null);
+  const [presenceFailed, setPresenceFailed] = useState(false);
+  const presenceInFlight = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   const refreshPending = useRef(false);
   const [showHolidayModal, setShowHolidayModal] = useState(false);
@@ -150,14 +153,21 @@ const Dashboard: React.FC<{ active?: boolean; onOpenSettings?: () => void }> = (
     }
   };
 
-  const handleGoOnline = async () => {
-    await IPCService.goOnline();
-    await refreshDashboardState();
-  };
-
-  const handleGoAway = async () => {
-    await IPCService.goAway();
-    await refreshDashboardState();
+  const handlePresenceChange = async (presence: 'online' | 'away') => {
+    if (presenceInFlight.current) return;
+    presenceInFlight.current = true;
+    setPendingPresence(presence);
+    setPresenceFailed(false);
+    try {
+      const success = await (presence === 'online' ? IPCService.goOnline() : IPCService.goAway());
+      setPresenceFailed(!success);
+    } catch {
+      setPresenceFailed(true);
+    } finally {
+      presenceInFlight.current = false;
+      setPendingPresence(null);
+      void refreshDashboardState();
+    }
   };
 
   const handleSetStatus = async (emoji: string, message: string) => {
@@ -284,23 +294,35 @@ const Dashboard: React.FC<{ active?: boolean; onOpenSettings?: () => void }> = (
         )}
         <div className="status-control">
           <span>Set presence</span>
-          <div className="button-group">
+          <div className="button-group" aria-live="polite">
             <button
+              type="button"
               className="status-btn online"
-              onClick={handleGoOnline}
+              onClick={() => void handlePresenceChange('online')}
+              disabled={pendingPresence !== null}
               title="Go Online"
             >
-              Online
+              {pendingPresence === 'online' ? 'Setting online…' : 'Online'}
             </button>
             <button
+              type="button"
               className="status-btn away"
-              onClick={handleGoAway}
+              onClick={() => void handlePresenceChange('away')}
+              disabled={pendingPresence !== null}
               title="Go Away"
             >
-              Away
+              {pendingPresence === 'away' ? 'Setting away…' : 'Away'}
             </button>
           </div>
         </div>
+        {presenceFailed && (
+          <p className="presence-error" role="alert">
+            Could not confirm the update. Check workspace delivery or{' '}
+            {onOpenSettings ? (
+              <button type="button" className="workspace-settings-link" onClick={onOpenSettings}>open Settings</button>
+            ) : 'check connections in Settings'}.
+          </p>
+        )}
       </div>
 
       <div className={`dashboard-card ${!daemonRunning ? 'disabled-card' : ''}`}>

@@ -169,6 +169,7 @@
 
 :where(.dashboard) .status-control {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -200,12 +201,25 @@
   color: var(--muted);
 }
 
-:where(.dashboard) .status-btn:hover {
+:where(.dashboard) .status-btn:hover:not(:disabled) {
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
 
-:where(.dashboard) .status-btn:active,
+:where(.dashboard) .status-btn:disabled {
+  background: var(--surface);
+  box-shadow: none;
+  color: var(--muted);
+  cursor: default;
+}
+
+:where(.dashboard) .presence-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+:where(.dashboard) .status-btn:active:not(:disabled),
 :where(.dashboard) .action-btn:active {
   transform: scale(0.98);
 }

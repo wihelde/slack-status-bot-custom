@@ -121,6 +121,8 @@ Each workspace needs one connection. Use a Slack app if an administrator can giv
 | Meeting Do Not Disturb | ✅ | ✅ |
 | Holiday status with automatic expiry | ✅ | ✅ |
 
+Prefer a Slack app when your workspace allows one. Token renewal runs automatically, though Slack can still require you to authorize the connection again. Slack web is an alternative when you cannot install a Slack app.
+
 Slack web uses a saved browser session. When Slack asks you to sign in again, select **Reconnect**. Changes to Slack's web interface can also pause delivery. If that happens, use **Retry delivery** next to the affected workspace.
 
 On Slack web, meeting DND preserves an existing notification pause or a draft in your own Slack conversation. The bot releases a pause it can still verify as its own. If you quit the bot during a pause, Slack can let it expire at the scheduled time.

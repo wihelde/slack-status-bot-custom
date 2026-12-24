@@ -356,7 +356,7 @@ it('counts existing deliberate controls by fixed category while external command
     () => daemon.goAway('tray'),
     () => daemon.setStatus(STATUS_MESSAGES.FOCUS_EMOJI, 'Private focus', 'dashboard'),
     () => daemon.setStatus(STATUS_MESSAGES.BREAK_EMOJI, 'Private break', 'tray'),
-    () => daemon.setHoliday('30.12.2026', 'dashboard'),
+    () => daemon.setHoliday('30.12.2099', 'dashboard'),
     () => daemon.setExternalStatus(':private_emoji:', 'Private shortcut'),
   ];
   for (const action of actions) {

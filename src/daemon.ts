@@ -236,8 +236,9 @@ export class SlackStatusBotDaemon {
   /** Recheck a web session and reconcile current sources after an explicit user action. */
   async resumeWebWorkspace(teamId: string): Promise<boolean> {
     return this.runStatusOperation(async () => {
-      if (!await this.slackService.resumeWebWorkspace(teamId)) return false;
       try {
+        const holiday = this.statusManager.getActiveHolidayProfile();
+        if (!await this.slackService.resumeWebWorkspace(teamId, holiday)) return false;
         const state = this.statusManager.getStatusCheckState();
         if (state.userOwned || state.value === 'not working') return true;
         const sources = await this.getSourceStatuses();

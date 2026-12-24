@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import HolidayModal from '../HolidayModal';
@@ -22,8 +22,10 @@ describe('HolidayModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.setSystemTime(new Date(2025, 10, 20, 12));
     vi.mocked(IPCService.getStatusConfiguration).mockResolvedValue([]);
   });
+  afterEach(() => vi.useRealTimers());
 
   describe('Modal Display', () => {
     it('should not display when isOpen is false', () => {
@@ -202,6 +204,24 @@ describe('HolidayModal', () => {
   });
 
   describe('Error Handling', () => {
+    it('rejects a past date and allows today after correction', async () => {
+      renderModal();
+      const input = screen.getByLabelText('Last holiday date');
+      const submit = screen.getByRole('button', { name: 'Set Holiday' });
+      expect(input).toHaveAttribute('min', '2025-11-20');
+
+      fireEvent.change(input, { target: { value: '2025-11-19' } });
+      expect(screen.getByRole('alert')).toHaveTextContent('The last holiday date must be today or later.');
+      expect(submit).toBeDisabled();
+      fireEvent.submit(input.closest('form')!);
+      expect(mockOnSetHoliday).not.toHaveBeenCalled();
+
+      fireEvent.change(input, { target: { value: '2025-11-20' } });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.click(submit);
+      await waitFor(() => expect(mockOnSetHoliday).toHaveBeenCalledWith('20.11.2025'));
+    });
+
     it('should show an error when setting the selected date fails', async () => {
       mockOnSetHoliday.mockRejectedValueOnce(new Error('Invalid date'));
       renderModal();

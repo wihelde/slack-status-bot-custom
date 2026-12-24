@@ -18,7 +18,10 @@ function browser(finalUrl: string, result: unknown) {
   return { contents, window, createWindow: vi.fn((_options: SlackWebTestWindowOptions) => window) };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('internal Slack web workspace transport', () => {
   it('reads a profile in the verified workspace without showing or keeping a browser window', async () => {
@@ -30,6 +33,60 @@ describe('internal Slack web workspace transport', () => {
         partition: 'persist:slack-web-prototype-bloggerbutze' }) }));
     expect(testBrowser.contents.loadURL).toHaveBeenCalledWith('https://app.slack.com/client/TBLOGGER');
     expect(testBrowser.window.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      label: 'confirms success on the third attempt after two confirmed mismatches',
+      results: [{ kind: 'confirmed-mismatch' }, { kind: 'confirmed-mismatch' }, { kind: 'ok', presence: 'away' }],
+      expected: { kind: 'ok', teamId: identity.teamId, value: undefined },
+    },
+    {
+      label: 'reports unconfirmed delivery after three confirmed mismatches',
+      results: [{ kind: 'confirmed-mismatch' }, { kind: 'confirmed-mismatch' }, { kind: 'confirmed-mismatch' }],
+      expected: { kind: 'unconfirmed' },
+    },
+    {
+      label: 'stops after the readback becomes ambiguous on a retry',
+      results: [{ kind: 'confirmed-mismatch' }, { kind: 'unconfirmed' }],
+      expected: { kind: 'unconfirmed' },
+    },
+    {
+      label: 'does not retry a workspace identity mismatch',
+      results: [{ kind: 'workspace-mismatch' }],
+      expected: { kind: 'workspace-mismatch' },
+    },
+  ])('$label', async ({ results, expected }) => {
+    const attempts = results.map(result => browser('https://app.slack.com/client/TBLOGGER', result));
+    const createWindow = vi.fn<() => ReturnType<typeof browser>['window']>(() => {
+      throw new Error('Unexpected extra presence attempt');
+    });
+    for (const attempt of attempts) createWindow.mockReturnValueOnce(attempt.window);
+    const connection = createInternalSlackWebConnection(connectionOptions, { createWindow });
+
+    await expect(connection.workspace.transport.setPresence('away')).resolves.toEqual(expected);
+    expect(createWindow).toHaveBeenCalledTimes(attempts.length);
+    for (const attempt of attempts) expect(attempt.window.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('closes a slow retry when the shared presence deadline expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const url = 'https://app.slack.com/client/TBLOGGER';
+    const mismatch = browser(url, { kind: 'confirmed-mismatch' });
+    mismatch.contents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 12_000));
+      return { kind: 'confirmed-mismatch' };
+    });
+    const slow = browser(url, undefined);
+    slow.contents.executeJavaScriptInIsolatedWorld.mockReturnValueOnce(new Promise(() => {}));
+    const createWindow = vi.fn().mockReturnValueOnce(mismatch.window).mockReturnValueOnce(slow.window);
+    const connection = createInternalSlackWebConnection(connectionOptions, { createWindow });
+
+    const delivery = connection.workspace.transport.setPresence('away');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(delivery).resolves.toEqual({ kind: 'unconfirmed' });
+    expect(createWindow).toHaveBeenCalledTimes(2);
+    expect(slow.window.destroy).toHaveBeenCalledOnce();
   });
 });
 

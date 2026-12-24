@@ -78,7 +78,7 @@ it('links actual source-driven partial delivery to its winning source, defaults 
 });
 it('reports a protected source decision as skipped and preserves Holiday and external-command authority', async () => {
   const { daemon, post } = createDaemon();
-  const holiday = daemon.setHoliday('30.12.2026');
+  const holiday = daemon.setHoliday('30.12.2099');
   await vi.advanceTimersByTimeAsync(2500);
   expect(await holiday).toBe(true);
   const writes = post.mock.calls.length;
@@ -226,7 +226,7 @@ it('reports malformed Now Playing data without its contents and keeps an unrelat
 });
 it('keeps protected polling, expected missing processes, empty metadata and paused players quiet', async () => {
   const { daemon } = createDaemon();
-  const holiday = daemon.setHoliday('30.12.2026');
+  const holiday = daemon.setHoliday('30.12.2099');
   await vi.advanceTimersByTimeAsync(2500);
   await holiday;
   await daemon.start();
