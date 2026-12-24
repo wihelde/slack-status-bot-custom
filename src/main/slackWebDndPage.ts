@@ -1,10 +1,12 @@
 export type SlackWebDndRequest = { teamId: string; waitMs?: number } & (
-  | { operation: 'read' | 'disable' }
+  | { operation: 'read' }
+  | { operation: 'disable'; expectedPauseEnd?: string }
   | { operation: 'enable'; until: number }
 );
 
 export type SlackWebDndResult =
-  | { kind: 'ok'; enabled: boolean }
+  | { kind: 'ok'; enabled: boolean; pauseEnd?: string }
+  | { kind: 'skipped'; stage: 'pause-changed' }
   | { kind: 'workspace-mismatch' | 'reauthentication-required' | 'invalid-deadline' | 'unsupported-deadline' }
   | { kind: 'unrecognized-ui'; stage: string };
 
@@ -52,7 +54,15 @@ export async function slackWebDndPage(request: SlackWebDndRequest): Promise<Slac
         /^Resume notifications[ \t]*\r?\n[ \t]*Paused until[ \t]+\S[^\r\n]*$/i.test(label));
   });
   const custom = () => find('[role="menuitem"][data-qa="snooze_btn_custom"]', () => true) || menuItem(/^Custom(?:…|\.\.\.)?$/i);
-  const readMenu = () => resume() ? { enabled: true } : custom() ? { enabled: false } : undefined;
+  const readMenu = () => {
+    const paused = resume();
+    if (paused) {
+      const label = (paused.innerText || paused.textContent || name(paused)).trim();
+      const pauseEnd = /\r?\n[ \t]*Paused until[ \t]+([^\r\n]+)$/i.exec(label)?.[1].trim();
+      return { enabled: true, ...(pauseEnd && { pauseEnd }) };
+    }
+    return custom() ? { enabled: false } : undefined;
+  };
   async function openNotifications() {
     if (readMenu()) return readMenu();
     const profile = await wait(() => find('button,[role="button"]', element => /^User: /i.test(name(element))));
@@ -80,9 +90,12 @@ export async function slackWebDndPage(request: SlackWebDndRequest): Promise<Slac
 
   const before = await openNotifications();
   if (!before) return error('notifications-menu');
-  if (request.operation === 'read') return { kind: 'ok', enabled: before.enabled };
+  if (request.operation === 'read') return { kind: 'ok', ...before };
   if (request.operation === 'disable') {
     if (!before.enabled) return { kind: 'ok', enabled: false };
+    if (request.expectedPauseEnd && before.pauseEnd !== request.expectedPauseEnd) {
+      return { kind: 'skipped', stage: 'pause-changed' };
+    }
     if (!click(resume())) return error('resume');
     return await verify(false) ? { kind: 'ok', enabled: false } : error('verify-resume');
   }

@@ -142,7 +142,8 @@ function slackStatusPage({ pathname = '/client/TBLOGGER/CCHANNEL', duration = 'D
   };
   get('close').onclick = clearDraft;
 
-  type Request = { operation: 'read' | 'clear'; expected?: WebStatusProfile } | { operation: 'set'; profile: WebStatusProfile; expected?: WebStatusProfile };
+  type Request = { operation: 'read' | 'clear'; expected?: WebStatusProfile } |
+    { operation: 'set'; profile: Extract<WebStatusPageInput, { operation: 'set' }>['profile']; expected?: WebStatusProfile };
   const invoke = new Function('location', 'input', `return (${webStatusPage})(input);`) as (location: URL, input: WebStatusPageInput) => Promise<WebStatusPageResult>;
   return {
     run: (args: Request) => invoke(new URL(pathname, 'https://app.slack.com'), { teamId: 'TBLOGGER', waitMs: 20, ...args } satisfies WebStatusPageInput),
@@ -183,8 +184,30 @@ describe('Slack web workspace status', () => {
     } finally { page.close(); }
   });
 
-  it('does not interpret a relative duration as a non-expiring status', async () => {
-    const page = slackStatusPage({ duration: 'Today' });
+  it.each(['30 minutes', '1 hour', '4 hours', 'Today', 'This week'])(
+    'can replace a status with the Slack expiry preset %s',
+    async duration => {
+      const observed = { status_text: original.status_text, status_emoji: original.status_emoji, status_expiration_preset: duration.toLowerCase() };
+      const page = slackStatusPage({ duration });
+      try {
+        expect(await page.run({ operation: 'read' })).toEqual({ kind: 'ok', profile: observed });
+        expect(await page.run({ operation: 'set', profile: updated, expected: observed })).toEqual({ kind: 'ok', profile: updated });
+      } finally { page.close(); }
+    }
+  );
+
+  it('does not clear a status whose expiry preset changed after it was observed', async () => {
+    const observed = { status_text: original.status_text, status_emoji: original.status_emoji, status_expiration_preset: 'today' };
+    const page = slackStatusPage({ duration: '1 hour' });
+    try {
+      expect(await page.run({ operation: 'clear', expected: observed })).toEqual({ kind: 'concurrent-status-change' });
+      expect(await page.run({ operation: 'clear', expected: original })).toEqual({ kind: 'concurrent-status-change' });
+      expect(await page.run({ operation: 'read' })).toEqual({ kind: 'ok', profile: { ...observed, status_expiration_preset: '1 hour' } });
+    } finally { page.close(); }
+  });
+
+  it('continues to reject an unrecognized duration before changing a status', async () => {
+    const page = slackStatusPage({ duration: 'Duration is unavailable' });
     try {
       expect(await page.run({ operation: 'read' })).toEqual({ kind: 'unsupported-expiration' });
       expect(await page.run({ operation: 'clear', expected: original })).toEqual({ kind: 'unsupported-expiration' });

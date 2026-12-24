@@ -2,6 +2,7 @@ import { BrowserWindow, session } from 'electron';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WorkspaceConnectionSummary } from '../contracts/ipc';
+import type { WorkspaceConnectionIssue } from '../contracts/appSnapshot';
 import { createInternalSlackWebConnection } from './internalSlackWebConnection';
 import { continueInSlackBrowser } from './slackWebWorkspacePage';
 
@@ -65,7 +66,7 @@ function createWindow(host: string, show: boolean) {
 export class SlackWebConnections {
   private readonly file: string;
   private readonly entries = new Map<string, { registration: WebRegistration; connection: WebConnection }>();
-  private readonly issues = new Map<string, WorkspaceConnectionSummary['state'] | 'paused'>();
+  private readonly issues = new Map<string, WorkspaceConnectionIssue>();
   private loginOpen = false;
 
   constructor(directory: string) {
@@ -92,12 +93,12 @@ export class SlackWebConnections {
     return [...this.entries.values()].map(({ connection: { workspace } }) => {
       const issue = this.issues.get(workspace.teamId);
       return { teamId: workspace.teamId, teamName: workspace.teamName, userName: workspace.userName, userId: null,
-        state: issue === 'auth-required' ? issue : 'connected', canReconnect: true,
-        mode: 'web', deliveryPaused: issue === 'paused' };
+        state: issue === 'reauthentication-required' ? 'auth-required' : 'connected', canReconnect: true,
+        mode: 'web', deliveryIssue: issue === 'unavailable' ? issue : issue && issue !== 'reauthentication-required' ? 'paused' : undefined };
     });
   }
 
-  setIssue(teamId: string, issue?: 'auth-required' | 'paused') {
+  setIssue(teamId: string, issue?: WorkspaceConnectionIssue) {
     if (!this.entries.has(teamId)) return;
     if (issue) this.issues.set(teamId, issue);
     else this.issues.delete(teamId);

@@ -61,7 +61,7 @@ function renderSelfDm({ initialDraft = '', address = route, recognized = true, a
 
 it('takes the Slack built-in path for the requested duration and confirms the pause', async () => {
   const slack = renderSelfDm();
-  await expect(slack.run()).resolves.toEqual({ kind: 'ok', enabled: true });
+  await expect(slack.run()).resolves.toEqual({ kind: 'ok', enabled: true, pauseEnd: '4:09 PM' });
   expect(slack.command()).toBe('/dnd for 7 minutes');
   expect(slack.notifications()).toBe('Paused');
   expect(slack.messages).toEqual([]);
@@ -70,7 +70,7 @@ it('takes the Slack built-in path for the requested duration and confirms the pa
 
 it('leaves a pre-existing draft untouched and sends nothing', async () => {
   const slack = renderSelfDm({ initialDraft: 'Unfinished note' });
-  await expect(slack.run()).resolves.toEqual({ kind: 'unrecognized-ui', stage: 'existing-draft' });
+  await expect(slack.run()).resolves.toEqual({ kind: 'skipped', stage: 'existing-draft' });
   expect(slack.draft()).toBe('Unfinished note');
   expect(slack.command()).toBeUndefined();
   expect(slack.messages).toEqual([]);
@@ -107,7 +107,7 @@ it('does not report success when the command was submitted but Slack still shows
 
 it('preserves a pause that was active before the command', async () => {
   const slack = renderSelfDm({ alreadyPaused: true });
-  await expect(slack.run()).resolves.toEqual({ kind: 'unrecognized-ui', stage: 'notifications-not-on' });
+  await expect(slack.run()).resolves.toEqual({ kind: 'skipped', stage: 'existing-pause' });
   expect(slack.notifications()).toBe('Paused');
   expect(slack.command()).toBeUndefined();
 });

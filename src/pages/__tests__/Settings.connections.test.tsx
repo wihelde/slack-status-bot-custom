@@ -9,6 +9,7 @@ describe('Slack Workspace settings', () => {
   const openSetupLink = vi.fn(async (_link: string) => ({ success: true as const }));
   const connectWebWorkspace = vi.fn<(address: string) => Promise<{ success: true; data: boolean }>>();
   const retryWorkspaceDelivery = vi.fn<(teamId: string) => Promise<{ success: true; data: boolean }>>();
+  const reconnectWorkspace = vi.fn<ElectronAPI['reconnectWorkspace']>();
   const removeWorkspace = vi.fn(async (_teamId: string) => ({ success: true as const }));
 
   beforeEach(() => {
@@ -18,6 +19,7 @@ describe('Slack Workspace settings', () => {
       openSetupLink,
       connectWebWorkspace,
       retryWorkspaceDelivery,
+      reconnectWorkspace,
       removeWorkspace,
       onAppSnapshotChanged: () => () => {},
       getMeetingDnd: async () => ({ success: true, data: false }),
@@ -171,14 +173,58 @@ describe('Slack Workspace settings', () => {
     expect(screen.getByText('Beta')).toBeInTheDocument();
   });
 
+  it('disables duplicate reconnects and shows a failure in the affected workspace row', async () => {
+    getTokens.mockResolvedValue({ success: true, data: {
+      tokens: [], count: 0, connections: [
+        { teamId: 'TWEB', teamName: 'Browser', userId: null, userName: null,
+          state: 'auth-required', canReconnect: true, mode: 'web' },
+      ],
+    } });
+    let finishReconnect!: (result: { success: false; error: string }) => void;
+    reconnectWorkspace.mockImplementation(() => new Promise(resolve => { finishReconnect = resolve; }));
+    render(<Settings />);
+    const row = (await screen.findByText('Browser')).closest<HTMLElement>('.token-item')!;
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Reconnect' }));
+    const pending = within(row).getByRole('button', { name: 'Reconnecting…' });
+    expect(pending).toBeDisabled();
+    fireEvent.click(pending);
+    expect(reconnectWorkspace).toHaveBeenCalledExactlyOnceWith('TWEB');
+
+    await act(async () => finishReconnect({ success: false, error: 'Slack sign-in timed out' }));
+    expect(within(row).getByRole('alert')).toHaveTextContent('Slack sign-in timed out');
+    expect(within(row).getByRole('button', { name: 'Reconnect' })).toBeEnabled();
+  });
+
+  it('requires explicit confirmation before removing a saved web session', async () => {
+    getTokens.mockResolvedValue({ success: true, data: {
+      tokens: [], count: 0, connections: [
+        { teamId: 'TWEB', teamName: 'Browser', userId: null, userName: null,
+          state: 'connected', canReconnect: true, mode: 'web' },
+      ],
+    } });
+    render(<Settings />);
+    const row = (await screen.findByText('Browser')).closest<HTMLElement>('.token-item')!;
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Remove Browser locally' }));
+    expect(within(row).getByText('Remove Browser and its web sign-in from this device?')).toBeVisible();
+    expect(removeWorkspace).not.toHaveBeenCalled();
+    fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+    expect(removeWorkspace).not.toHaveBeenCalled();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Remove Browser locally' }));
+    await act(async () => fireEvent.click(within(row).getByRole('button', { name: 'Remove workspace' })));
+    expect(removeWorkspace).toHaveBeenCalledExactlyOnceWith('TWEB');
+  });
+
   it('lets a paused web workspace retry and offers reconnect if the session has expired', async () => {
     const workspace = { teamId: 'TWEB', teamName: 'Browser', userId: null, userName: null,
-      mode: 'web' as const, state: 'connected' as const, canReconnect: true, deliveryPaused: true };
+      mode: 'web' as const, state: 'connected' as const, canReconnect: true, deliveryIssue: 'paused' as const };
     const response = { tokens: [], count: 0 };
     getTokens.mockResolvedValue({ success: true, data: { ...response, connections: [workspace] } });
     retryWorkspaceDelivery.mockImplementation(async () => {
       getTokens.mockResolvedValue({ success: true, data: { ...response, connections: [
-        { ...workspace, deliveryPaused: false, state: 'auth-required' },
+        { ...workspace, deliveryIssue: undefined, state: 'auth-required' },
       ] } });
       return { success: true, data: false };
     });
@@ -189,6 +235,19 @@ describe('Slack Workspace settings', () => {
     expect(await screen.findByText('Reconnect required')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Retry delivery for Browser' })).not.toBeInTheDocument();
+  });
+
+  it('reports a transient web problem as unavailable while automatic checks continue', async () => {
+    getTokens.mockResolvedValue({ success: true, data: {
+      tokens: [], count: 0, connections: [
+        { teamId: 'TWEB', teamName: 'Browser', userId: null, userName: null, state: 'connected',
+          canReconnect: true, mode: 'web', deliveryIssue: 'unavailable' },
+      ],
+    } });
+    render(<Settings />);
+    const row = (await screen.findByText('Browser')).closest<HTMLElement>('.token-item')!;
+    expect(within(row).getByText('Unavailable')).toBeVisible();
+    expect(within(row).queryByRole('button', { name: /Retry delivery|Reconnect/ })).not.toBeInTheDocument();
   });
 
   it('labels a temporary renewal problem without asking the user to reconnect', async () => {

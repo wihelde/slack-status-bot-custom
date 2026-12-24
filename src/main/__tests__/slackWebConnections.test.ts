@@ -66,7 +66,7 @@ describe('Slack web workspace setup', () => {
     ]);
     const restored = new SlackWebConnections(directory);
     expect(restored.list()).toMatchObject([{ teamId: 'TBLOGGER', mode: 'web', canReconnect: true }]);
-    restored.setIssue('TBLOGGER', 'auth-required');
+    restored.setIssue('TBLOGGER', 'reauthentication-required');
     expect(await restored.reconnect('TBLOGGER')).toBe('TBLOGGER');
     expect(restored.list()).toMatchObject([{ teamId: 'TBLOGGER', state: 'connected' }]);
     expect(browser.windows.at(-1)).toMatchObject({ visible: true, closed: true,

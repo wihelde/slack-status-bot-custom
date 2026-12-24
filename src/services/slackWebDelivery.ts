@@ -9,14 +9,14 @@ export type SlackWebResult<T = undefined> =
   | { kind: 'ok'; teamId: string; value: T }
   | { kind: WorkspaceConnectionIssue | 'concurrent-status-change' };
 
-export type SlackWebDnd = { kind: 'enable'; minutes: number } | { kind: 'disable' };
+export type SlackWebDnd = ({ kind: 'enable'; minutes: number } | { kind: 'disable' }) & { scope?: 'meeting' };
 
 export interface SlackWebWorkspaceTransport {
   readProfile(): Promise<SlackWebResult<SlackProfile>>;
   /** Compare the current profile with expected immediately before submitting the form. */
   setProfile(target: SlackProfile, expected: SlackProfile): Promise<SlackWebResult<SlackProfile | undefined>>;
   setPresence(presence: 'auto' | 'away'): Promise<SlackWebResult>;
-  setDnd(action: SlackWebDnd): Promise<SlackWebResult>;
+  setDnd(action: SlackWebDnd): Promise<SlackWebResult<'skipped' | undefined>>;
 }
 
 export interface SlackWebWorkspace extends Pick<WorkspaceStatusSnapshot, 'teamName' | 'userName'> {
@@ -25,6 +25,7 @@ export interface SlackWebWorkspace extends Pick<WorkspaceStatusSnapshot, 'teamNa
 }
 
 type Delivery = keyof WorkspaceStatusSnapshot['delivery'];
+type DeliveryResult = 'delivered' | 'failed' | 'skipped';
 type WebOperation =
   | { kind: 'profile'; profile: SlackProfile }
   | { kind: 'presence'; presence: 'auto' | 'away' }
@@ -43,12 +44,13 @@ interface SlackWebDeliveryOptions {
   canChangeProfile(profile: SlackProfile): boolean;
   onReauthenticationRequired?: (teamId: string) => void;
   onConnectionIssueChanged?: (teamId: string, issue?: WorkspaceConnectionIssue) => void;
-  onResult(reference: string, operation: Delivery, delivered: boolean): void;
+  onResult(reference: string, operation: Delivery, result: DeliveryResult): void;
 }
 
 const sameProfile = (actual: SlackProfile, expected: SlackProfile) =>
   actual.status_emoji === expected.status_emoji && actual.status_text === expected.status_text &&
-  (actual.status_expiration ?? 0) === (expected.status_expiration ?? 0);
+  (actual.status_expiration ?? 0) === (expected.status_expiration ?? 0) &&
+  actual.status_expiration_preset === expected.status_expiration_preset;
 
 const matchesWebIntent = (actual: SlackProfile, intended: SlackProfile) =>
   sameProfile(actual, intended) ||
@@ -104,10 +106,16 @@ export class SlackWebDelivery {
   async deliver(operation: WebOperation, manual: boolean, teamId?: string): Promise<boolean> {
     const selected = teamId ? [this.entries.get(teamId)].filter((entry): entry is Entry => !!entry) : [...this.entries.values()];
     const results = await Promise.all(selected.map(entry => this.enqueue(entry, async () => {
-      const delivered = await this.apply(entry, operation, manual);
-      entry.delivery[operation.kind] = delivered ? 'delivered' : 'failed';
-      this.options.onResult(entry.reference, operation.kind, delivered);
-      return delivered;
+      const outcome = await this.apply(entry, operation, manual);
+      if (outcome === 'skipped') {
+        entry.delivery.dnd = 'skipped';
+        this.options.onResult(entry.reference, 'dnd', 'skipped');
+        return true;
+      }
+      const result = outcome ? 'delivered' : 'failed';
+      entry.delivery[operation.kind] = result;
+      this.options.onResult(entry.reference, operation.kind, result);
+      return outcome;
     })));
     return selected.length > 0 && results.every(Boolean);
   }
@@ -168,7 +176,7 @@ export class SlackWebDelivery {
     return result.value;
   }
 
-  private async apply(entry: Entry, operation: WebOperation, manual: boolean): Promise<boolean> {
+  private async apply(entry: Entry, operation: WebOperation, manual: boolean): Promise<boolean | 'skipped'> {
     const current = await this.read(entry);
     if (!current) return false;
     const target = operation.kind === 'profile' ? webProfile(operation.profile) : undefined;
@@ -177,7 +185,10 @@ export class SlackWebDelivery {
 
     const transport = entry.connection.transport;
     if (operation.kind === 'presence') return !!await this.request(entry, () => transport.setPresence(operation.presence));
-    if (operation.kind === 'dnd') return !!await this.request(entry, () => transport.setDnd(operation.action));
+    if (operation.kind === 'dnd') {
+      const result = await this.request(entry, () => transport.setDnd(operation.action));
+      return result?.value === 'skipped' ? 'skipped' : Boolean(result);
+    }
 
     const intended = target ?? operation.profile;
     const saved = await this.request(entry, () => transport.setProfile(intended, { ...current }));

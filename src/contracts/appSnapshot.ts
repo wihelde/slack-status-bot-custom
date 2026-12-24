@@ -19,7 +19,7 @@ export interface WorkspaceStatusSnapshot {
   delivery: {
     profile?: 'delivered' | 'failed';
     presence?: 'delivered' | 'failed';
-    dnd?: 'delivered' | 'failed';
+    dnd?: 'delivered' | 'failed' | 'skipped';
   };
 }
 

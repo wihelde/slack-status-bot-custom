@@ -36,7 +36,7 @@ function renderWorkspace(paused: boolean, delayMs = 0, pauseDeadline?: string) {
     function openNotifications() {
       if (menu.querySelector('[aria-label="Notification options"]')) return;
       menu.insertAdjacentHTML('beforeend', `<div role="menu" aria-label="Notification options">
-        ${isPaused ? `<button role="menuitem" data-qa="menu_item_button">Resume notifications${pauseDeadline ? `\n<span>Paused until ${pauseDeadline}</span>` : ''}</button>` : ''}
+        ${isPaused ? `<button role="menuitem" aria-label="Resume notifications" data-qa="menu_item_button">Resume notifications${pauseDeadline ? `\n<span>Paused until ${pauseDeadline}</span>` : ''}</button>` : ''}
         <button role="menuitem" data-qa="snooze_btn_custom">Custom…</button>
       </div>`);
       menu.querySelector('[aria-label="Notification options"]')!.addEventListener('click', event => {
@@ -153,8 +153,16 @@ it('sees and resumes a pause whose menu item includes its deadline', async () =>
   const { onResume } = renderWorkspace(true, 0, '4:09 PM');
 
   await expect(slackWebDndPage({ teamId, operation: 'read', waitMs: 200 }))
-    .resolves.toEqual({ kind: 'ok', enabled: true });
-  await expect(slackWebDndPage({ teamId, operation: 'disable', waitMs: 200 }))
+    .resolves.toEqual({ kind: 'ok', enabled: true, pauseEnd: '4:09 PM' });
+  await expect(slackWebDndPage({ teamId, operation: 'disable', expectedPauseEnd: '4:09 PM', waitMs: 200 }))
     .resolves.toEqual({ kind: 'ok', enabled: false });
   expect(onResume).toHaveBeenCalledOnce();
+});
+
+it('preserves a pause whose deadline no longer matches the bot’s last confirmed pause', async () => {
+  const { onResume } = renderWorkspace(true, 0, '5:09 PM');
+
+  await expect(slackWebDndPage({ teamId, operation: 'disable', expectedPauseEnd: '4:09 PM', waitMs: 20 }))
+    .resolves.toEqual({ kind: 'skipped', stage: 'pause-changed' });
+  expect(onResume).not.toHaveBeenCalled();
 });

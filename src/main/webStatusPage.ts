@@ -1,14 +1,20 @@
 export interface WebStatusProfile {
   status_text: string;
   status_emoji: string;
-  status_expiration: number;
+  status_expiration?: number;
+  status_expiration_preset?: string;
 }
+
+type WritableWebStatusProfile = Omit<WebStatusProfile, 'status_expiration_preset'> & {
+  status_expiration: number;
+  status_expiration_preset?: never;
+};
 
 export type WebStatusPageInput = {
   teamId: string;
   expected?: WebStatusProfile;
   waitMs?: number;
-} & ({ operation: 'read' } | { operation: 'clear' } | { operation: 'set'; profile: WebStatusProfile });
+} & ({ operation: 'read' } | { operation: 'clear' } | { operation: 'set'; profile: WritableWebStatusProfile });
 
 export type WebStatusPageResult =
   | { kind: 'ok'; profile: WebStatusProfile }
@@ -58,6 +64,7 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
   const durationButton = (editor: HTMLElement) => find(editor, '[data-qa="custom_status_duration_default-button"],#custom_status_duration_default_button');
   const noExpiration = (value: string) => /^Don[’']t clear$/i.test(value);
   const customDuration = /^Choose a start and end time(?:…|\.\.\.)?$/i;
+  const expirationPreset = /^(?:30 minutes|1 hour|4 hours|today|this week)$/;
   const dateFields = (editor: HTMLElement) => [...editor.querySelectorAll<HTMLInputElement>('input[data-qa="date_time_picker_date_picker_input"]')];
   const endTime = (editor: HTMLElement) => editor.querySelector<HTMLInputElement>('input[aria-label="End date and time Time"]');
   const calendarLabel = (date: Date) => new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).format(date);
@@ -85,7 +92,8 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
   const fieldValue = (element: HTMLElement) => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
     ? element.value : (element.innerText ?? element.textContent ?? '');
   const same = (left: WebStatusProfile, right: WebStatusProfile) => left.status_text === right.status_text &&
-    left.status_emoji === right.status_emoji && left.status_expiration === right.status_expiration;
+    left.status_emoji === right.status_emoji && left.status_expiration === right.status_expiration &&
+    left.status_expiration_preset === right.status_expiration_preset;
   const fail = (stage: Extract<WebStatusPageResult, { kind: 'unrecognized-ui' }>['stage']): WebStatusPageResult => {
     if (notAuthenticated()) return { kind: 'reauthentication-required' };
     return workspaceMatches() ? { kind: 'unrecognized-ui', stage } : { kind: 'workspace-mismatch' };
@@ -112,10 +120,14 @@ export async function webStatusPage(input: WebStatusPageInput): Promise<WebStatu
     const duration = durationButton(editor);
     if (!duration) return;
     const durationLabel = label(duration);
+    const preset = durationLabel.toLowerCase().replace(/\s+/g, ' ');
+    const profile = { status_text: value, status_emoji: code ?? '' };
+    // Slack shows the selected preset without exposing when its countdown started.
+    if (expirationPreset.test(preset)) return { kind: 'read', profile: { ...profile, status_expiration_preset: preset } };
     if (!noExpiration(durationLabel) && !customDuration.test(durationLabel)) return { kind: 'unsupported-expiration' };
     const expiration = noExpiration(durationLabel) ? 0 : readScheduledEnd(editor);
     if (expiration === undefined) return;
-    return { kind: 'read', profile: { status_text: value, status_emoji: code ?? '', status_expiration: expiration } };
+    return { kind: 'read', profile: { ...profile, status_expiration: expiration } };
   }
   const closeEditor = (editor: HTMLElement) => click(find(editor, controls, element => element.getAttribute('data-qa') === 'sk_close_modal_button' || /^Close$|^Cancel$/i.test(label(element))));
   function setText(field: HTMLElement, value: string) {

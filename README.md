@@ -108,11 +108,28 @@ Settings are stored in:
 
 Slack connections are stored separately in `workspace-connections.json` in the same directory. Access and refresh tokens are encrypted using macOS secure storage; they are not shown as plain text in the settings file. Existing tokens in `config.json` are migrated automatically.
 
+### Choose a connection method
+
+Each workspace needs one connection. Use a Slack app if an administrator can give you a Setup Link and you want automatic token renewal. Use Slack web if you can sign in to the workspace but cannot install a Slack app. You can use different methods for different workspaces.
+
+| Feature | Slack app | Slack web |
+| --- | :---: | :---: |
+| Setup without installing a Slack app | ❌ | ✅ |
+| Automatic credential renewal | ✅ | ❌ |
+| Automatic status updates from music and meetings | ✅ | ✅ |
+| Online and Away | ✅ | ✅ |
+| Meeting Do Not Disturb | ✅ | ✅ |
+| Holiday status with automatic expiry | ✅ | ✅ |
+
+Slack web uses a saved browser session. When Slack asks you to sign in again, select **Reconnect**. Changes to Slack's web interface can also pause delivery. If that happens, use **Retry delivery** next to the affected workspace.
+
+On Slack web, meeting DND preserves an existing notification pause or a draft in your own Slack conversation. The bot releases a pause it can still verify as its own. If you quit the bot during a pause, Slack can let it expire at the scheduled time.
+
 ### Connect a workspace with Slack web
 
 Open **Settings → Workspaces**, enter your workspace address such as `workspace.slack.com`, and select **Connect with Slack web**. Sign in to Slack in the app window. After Slack opens the verified workspace and the app can read your profile, the sign-in window closes automatically.
 
-Each web connection uses a separate browser session saved on the device. If Slack requires a new sign-in, choose **Reconnect** next to that workspace. Other workspaces continue using their existing connections. To change the connection method for a workspace, remove its existing connection and add it again using the desired method.
+Each workspace has a separate session saved on the device. To switch methods, remove that workspace's existing connection and add it again.
 
 ### Connect a workspace with a Slack app
 

@@ -5,12 +5,13 @@ import type { HostTelemetry } from '../main/telemetry';
 import { telemetryEvents, emojiRejectionCode, rejectedEmoji } from '../main/telemetryEvents';
 import { z } from 'zod';
 
-import { SlackWebDelivery, type SlackWebWorkspace } from './slackWebDelivery';
+import { SlackWebDelivery, type SlackWebDnd, type SlackWebWorkspace } from './slackWebDelivery';
 import type { SlackStatusChange } from './slackStatusExecutor';
 
 export type Operation = Omit<z.input<typeof telemetryEvents.status_operation>, 'outcome' | 'reason' | 'targeted_workspaces' | 'successful_workspaces' | 'duration_ms' | 'workspace_results' | 'operation_id'>;
 type Step = 'users.profile.set' | 'users.setPresence' | 'dnd.setSnooze' | 'dnd.endDnd';
 type Delivery = 'profile' | 'presence' | 'dnd';
+const DEFAULT_DND_MINUTES = 1440;
 type WorkspaceResult = z.output<typeof telemetryEvents.status_operation>['workspace_results'][number];
 type OperationState = {
   id: string;
@@ -30,6 +31,8 @@ export interface SlackProfile {
   status_text: string;
   huddle_state?: string;
   status_expiration?: number;
+  /** Existing Slack web preset without an observable absolute expiration time. */
+  status_expiration_preset?: string;
 }
 
 /**
@@ -90,11 +93,11 @@ export class SlackService {
       return;
     }
     this.webDelivery = new SlackWebDelivery({ workspaces, canChangeProfile, onReauthenticationRequired, onConnectionIssueChanged,
-      onResult: (reference, delivery, delivered) => {
+      onResult: (reference, delivery, outcome) => {
         const state = this.currentOperation();
         if (!state) return;
         const result = state.results.get(reference) ?? { connection_ref: reference };
-        result[delivery] = delivered ? 'success' : 'failed';
+        result[delivery] = outcome === 'delivered' ? 'success' : outcome;
         state.results.set(reference, result);
       },
     });
@@ -120,8 +123,12 @@ export class SlackService {
     } }, false, teamId);
     if (!profile) return false;
     const presence = change.presence ? await this.webDelivery.deliver({ kind: 'presence', presence: change.presence }, false, teamId) : true;
-    const dnd = change.dndAction === 'enable' ? await this.webDelivery.deliver({ kind: 'dnd', action: { kind: 'enable', minutes: 1440 } }, false, teamId) :
-      change.dndAction === 'disable' ? await this.webDelivery.deliver({ kind: 'dnd', action: { kind: 'disable' } }, false, teamId) : true;
+    const scope = change.dndScope;
+    const dnd = change.dndAction === 'enable'
+      ? await this.webDelivery.deliver({ kind: 'dnd', action: { kind: 'enable', minutes: DEFAULT_DND_MINUTES, scope } }, false, teamId)
+      : change.dndAction === 'disable'
+        ? await this.webDelivery.deliver({ kind: 'dnd', action: { kind: 'disable', scope } }, false, teamId)
+        : true;
     return presence && dnd;
   }
 
@@ -172,7 +179,7 @@ export class SlackService {
       this.intendedProfile = null;
       this.intendedPresence = null;
     }
-    if (!this.intendedProfile && referenceProfile &&
+    if (!this.intendedProfile && referenceProfile && !referenceProfile.status_expiration_preset &&
       (!referenceProfile.status_expiration || referenceProfile.status_expiration > Math.floor(Date.now() / 1000))) {
       this.intendedProfile = {
         status_emoji: referenceProfile.status_emoji,
@@ -190,7 +197,7 @@ export class SlackService {
   }
 
   matchesIntendedProfile(profile: SlackProfile): boolean {
-    return this.intendedProfile?.status_emoji === profile.status_emoji &&
+    return !profile.status_expiration_preset && this.intendedProfile?.status_emoji === profile.status_emoji &&
       this.intendedProfile.status_text === profile.status_text;
   }
 
@@ -659,9 +666,9 @@ export class SlackService {
    * Enable Do Not Disturb
    * Sequential requests with delays to avoid rate limiting
    */
-  enableDND(minutes = 1440): Promise<boolean> {
+  enableDND(minutes = DEFAULT_DND_MINUTES, scope?: SlackWebDnd['scope']): Promise<boolean> {
     return this.deliverToWorkspaceModes(() => this.enableApiDND(minutes),
-      (web, manual) => web.deliver({ kind: 'dnd', action: { kind: 'enable', minutes } }, manual));
+      (web, manual) => web.deliver({ kind: 'dnd', action: { kind: 'enable', minutes, scope } }, manual));
   }
 
   private async enableApiDND(minutes: number): Promise<boolean> {
@@ -714,9 +721,9 @@ export class SlackService {
    * Disable Do Not Disturb
    * Sequential requests with delays to avoid rate limiting
    */
-  disableDND(): Promise<boolean> {
+  disableDND(scope?: SlackWebDnd['scope']): Promise<boolean> {
     return this.deliverToWorkspaceModes(() => this.disableApiDND(),
-      (web, manual) => web.deliver({ kind: 'dnd', action: { kind: 'disable' } }, manual));
+      (web, manual) => web.deliver({ kind: 'dnd', action: { kind: 'disable', scope } }, manual));
   }
 
   private async disableApiDND(): Promise<boolean> {

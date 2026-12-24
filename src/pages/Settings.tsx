@@ -9,6 +9,21 @@ import type { TelemetrySettings } from '../contracts/telemetry';
 import { buildSetupLink } from '../contracts/setupLink';
 import { applyThemePreference, readThemePreference, ThemePreference } from '../theme';
 
+type WorkspaceAction = 'reconnect' | 'retry' | 'remove';
+
+function workspaceStateLabel(connection: WorkspaceConnectionSummary): string {
+  switch (connection.state) {
+    case 'auth-required': return 'Reconnect required';
+    case 'invalid': return 'Token invalid · Use a Setup Link to reconnect';
+    case 'unverified': return 'Checking previous connection';
+    case 'connected':
+      if (connection.deliveryIssue === 'paused') return 'Delivery paused';
+      if (connection.deliveryIssue === 'unavailable') return 'Unavailable';
+      if (connection.refreshIssue === 'temporary') return 'Connection retrying';
+      return connection.canReconnect ? 'Connected' : 'Setup Link needed for first reconnect';
+  }
+}
+
 const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
   const [activeTab, setActiveTab] = useState<'workspaces' | 'automation' | 'logs'>('workspaces');
   const [setupLink, setSetupLink] = useState('');
@@ -27,8 +42,9 @@ const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
   const [tokens, setTokens] = useState<string[]>([]);
   const [connections, setConnections] = useState<WorkspaceConnectionSummary[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [retryingWorkspace, setRetryingWorkspace] = useState<string | null>(null);
-  const [retryError, setRetryError] = useState<{ teamId: string; message: string } | null>(null);
+  const [pendingWorkspaceAction, setPendingWorkspaceAction] = useState<{ teamId: string; action: WorkspaceAction } | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<{ teamId: string; message: string } | null>(null);
+  const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [sourceOrder, setSourceOrder] = useState<SourceName[]>([...DEFAULT_SOURCE_ORDER]);
   const [draggedSource, setDraggedSource] = useState<SourceName | null>(null);
@@ -102,35 +118,37 @@ const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
     }
   };
 
-  const handleReconnect = async (teamId: string) => {
+  const runWorkspaceAction = async (teamId: string, action: WorkspaceAction,
+    execute: () => Promise<string | null>, fallback: string) => {
+    if (pendingWorkspaceAction || webConnecting) return;
+    setWorkspaceError(null);
+    setPendingWorkspaceAction({ teamId, action });
     try {
-      setError('');
-      setRetryError(null);
-      const result = await IPCService.reconnectWorkspace(teamId);
-      if (result) setError(result);
-      else await loadConfig();
-    } catch {
-      setError('Could not reconnect workspace');
+      const message = await execute();
+      if (message) setWorkspaceError({ teamId, message });
+      else if (action === 'remove') setConfirmRemoval(null);
+    } catch (error) {
+      setWorkspaceError({ teamId, message: error instanceof Error ? error.message : fallback });
+    } finally {
+      await loadConfig();
+      setPendingWorkspaceAction(null);
     }
   };
 
-  const handleRetryDelivery = async (teamId: string) => {
-    setRetryError(null);
-    setRetryingWorkspace(teamId);
-    try {
-      if (!await IPCService.retryWorkspaceDelivery(teamId)) {
-        setRetryError({ teamId, message: 'Delivery could not resume. If Slack requires sign-in, select Reconnect.' });
-      }
-    } catch (error) {
-      setRetryError({ teamId, message: error instanceof Error ? error.message : 'Could not retry workspace delivery' });
-    } finally {
-      await loadConfig();
-      setRetryingWorkspace(null);
-    }
-  };
+  const handleReconnect = (teamId: string) =>
+    runWorkspaceAction(teamId, 'reconnect', () => IPCService.reconnectWorkspace(teamId), 'Could not reconnect workspace');
+
+  const handleRetryDelivery = (teamId: string) =>
+    runWorkspaceAction(teamId, 'retry', async () => await IPCService.retryWorkspaceDelivery(teamId)
+      ? null
+      : 'Delivery could not resume. If Slack requires sign-in, select Reconnect.', 'Could not retry workspace delivery');
+
+  const handleRemoveWorkspace = (teamId: string) =>
+    runWorkspaceAction(teamId, 'remove', () => IPCService.removeWorkspace(teamId), 'Could not remove workspace');
 
   const handleConnectWeb = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (webConnecting || pendingWorkspaceAction?.action === 'reconnect') return;
     setError('');
     setWebError('');
     setWebConnecting(true);
@@ -143,17 +161,6 @@ const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
       setWebError(error instanceof Error ? error.message : 'Could not connect Slack in the browser');
     } finally {
       setWebConnecting(false);
-    }
-  };
-
-  const handleRemoveWorkspace = async (teamId: string) => {
-    try {
-      setError('');
-      const result = await IPCService.removeWorkspace(teamId);
-      if (result) setError(result);
-      else await loadConfig();
-    } catch {
-      setError('Could not remove workspace');
     }
   };
 
@@ -309,52 +316,65 @@ const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
           <div className="token-display">
             <div className="token-list">
               {connections.length > 0
-                ? connections.map((connection, index) => (
-                    <div key={connection.teamId || `unverified-${index}`} className="token-item">
-                      <div className="workspace-details">
-                        <div className="workspace-name">{connection.state === 'invalid'
-                          ? 'Previous connection'
-                          : connection.teamName || connection.teamId || 'Unknown workspace'}</div>
-                        <div className="workspace-meta">
-                          <span>{connection.mode === 'web' ? 'Web' : 'Slack app'}</span>
-                          {connection.userName && <span>{connection.userName}</span>}
-                          <span className={connection.state === 'auth-required' || connection.state === 'invalid' ||
-                            connection.refreshIssue === 'temporary' || connection.deliveryPaused
-                            ? 'workspace-state needs-attention'
-                            : 'workspace-state'}>
-                            {connection.deliveryPaused && connection.state === 'connected' ? 'Delivery paused' : connection.state === 'connected'
-                              ? connection.refreshIssue === 'temporary'
-                                ? 'Connection retrying'
-                                : connection.canReconnect
-                                  ? 'Connected'
-                                  : 'Setup Link needed for first reconnect'
-                              : connection.state === 'auth-required'
-                                ? 'Reconnect required'
-                                : connection.state === 'invalid'
-                                  ? 'Token invalid · Use a Setup Link to reconnect'
-                                  : 'Checking previous connection'}
-                          </span>
+                ? connections.map((connection, index) => {
+                    const { teamId } = connection;
+                    const action = pendingWorkspaceAction?.teamId === teamId ? pendingWorkspaceAction.action : null;
+                    const busy = pendingWorkspaceAction !== null || webConnecting;
+                    return (
+                      <div key={connection.teamId || `unverified-${index}`} className="token-item">
+                        <div className="workspace-details">
+                          <div className="workspace-name">{connection.state === 'invalid'
+                            ? 'Previous connection'
+                            : connection.teamName || connection.teamId || 'Unknown workspace'}</div>
+                          <div className="workspace-meta">
+                            <span>{connection.mode === 'web' ? 'Web' : 'Slack app'}</span>
+                            {connection.userName && <span>{connection.userName}</span>}
+                            <span className={connection.state === 'auth-required' || connection.state === 'invalid' ||
+                              connection.refreshIssue === 'temporary' || connection.deliveryIssue
+                              ? 'workspace-state needs-attention'
+                              : 'workspace-state'}>
+                              {workspaceStateLabel(connection)}
+                            </span>
+                          </div>
+                          {workspaceError?.teamId === teamId && (
+                            <p className="help-text" role="alert">{workspaceError.message}</p>
+                          )}
+                          {teamId && confirmRemoval === teamId && (
+                            <div className="delete-confirm">
+                              <p>Remove {connection.teamName || teamId} and its web sign-in from this device?</p>
+                              <div className="confirm-buttons">
+                                <button type="button" className="confirm-delete-btn" disabled={busy}
+                                  onClick={() => void handleRemoveWorkspace(teamId)}>
+                                  {action === 'remove' ? 'Removing…' : 'Remove workspace'}
+                                </button>
+                                <button type="button" className="cancel-btn" disabled={busy}
+                                  onClick={() => setConfirmRemoval(null)}>Cancel</button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        {retryError?.teamId === connection.teamId && (
-                          <p className="help-text" role="alert">{retryError.message}</p>
-                        )}
+                        {teamId && confirmRemoval !== teamId && <div className="workspace-actions">
+                          {connection.mode === 'web' && (connection.deliveryIssue === 'paused' || action === 'retry') && (
+                            <button className="secondary-action" disabled={busy}
+                              aria-label={`Retry delivery for ${connection.teamName || teamId}`}
+                              onClick={() => void handleRetryDelivery(teamId)}
+                            >{action === 'retry' ? 'Retrying…' : 'Retry delivery'}</button>
+                          )}
+                          {(action === 'reconnect' || (connection.canReconnect && connection.deliveryIssue !== 'unavailable')) && (
+                            <button className="secondary-action" disabled={busy} onClick={() => void handleReconnect(teamId)}>
+                              {action === 'reconnect' ? 'Reconnecting…' : 'Reconnect'}
+                            </button>
+                          )}
+                          <button className="subtle-action danger-action" disabled={busy}
+                            aria-label={`Remove ${connection.teamName || teamId} locally`}
+                            onClick={() => {
+                              if (connection.mode === 'web') setConfirmRemoval(teamId);
+                              else void handleRemoveWorkspace(teamId);
+                            }}>Remove locally</button>
+                        </div>}
                       </div>
-                      {connection.teamId && <div className="workspace-actions">
-                        {connection.mode === 'web' && (connection.deliveryPaused || retryingWorkspace === connection.teamId) && (
-                          <button className="secondary-action" disabled={retryingWorkspace !== null}
-                            aria-label={`Retry delivery for ${connection.teamName || connection.teamId}`}
-                            onClick={() => void handleRetryDelivery(connection.teamId!)}
-                          >{retryingWorkspace === connection.teamId ? 'Retrying…' : 'Retry delivery'}</button>
-                        )}
-                        {connection.canReconnect && retryingWorkspace !== connection.teamId && (
-                          <button className="secondary-action" onClick={() => void handleReconnect(connection.teamId!)}>Reconnect</button>
-                        )}
-                        <button className="subtle-action danger-action"
-                          aria-label={`Remove ${connection.teamName || connection.teamId} locally`}
-                          onClick={() => void handleRemoveWorkspace(connection.teamId!)}>Remove locally</button>
-                      </div>}
-                    </div>
-                  ))
+                    );
+                  })
                 : tokens.map((token, index) => (
                     <div key={index} className="token-item"><code>{token}</code></div>
                   ))}
@@ -439,7 +459,8 @@ const Settings: React.FC<{ appVersion?: string }> = ({ appVersion }) => {
             <input id="slack-web-address" className="input-field" value={webAddress}
               onChange={event => setWebAddress(event.target.value)} placeholder="workspace.slack.com"
               autoCapitalize="none" spellCheck={false} disabled={webConnecting} />
-            <button type="submit" className="secondary-action" disabled={!webAddress.trim() || webConnecting}>
+            <button type="submit" className="secondary-action"
+              disabled={!webAddress.trim() || webConnecting || pendingWorkspaceAction?.action === 'reconnect'}>
               {webConnecting ? 'Waiting for Slack sign-in…' : 'Connect with Slack web'}
             </button>
           </div>

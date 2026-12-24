@@ -98,8 +98,8 @@ export class StatusManager extends EventEmitter {
   }
 
   isTrustedSharedProfile(profile: SlackProfile): boolean {
-    return (!profile.status_emoji && !profile.status_text) ||
-      managedEmojis.has(profile.status_emoji) || this.allowedEmojis.has(profile.status_emoji);
+    return !profile.status_expiration_preset && ((!profile.status_emoji && !profile.status_text) ||
+      managedEmojis.has(profile.status_emoji) || this.allowedEmojis.has(profile.status_emoji));
   }
 
   /** Apply the same rules to a web workspace’s freshly observed profile, including local protected statuses. */
@@ -119,7 +119,7 @@ export class StatusManager extends EventEmitter {
 
   async restoreProtectedStatusFromSlack(): Promise<boolean> {
     const profile = await this.getCachedProfile();
-    if (!profile || !protectedEmojis.has(profile.status_emoji)) {
+    if (!profile || profile.status_expiration_preset || !protectedEmojis.has(profile.status_emoji)) {
       return false;
     }
 

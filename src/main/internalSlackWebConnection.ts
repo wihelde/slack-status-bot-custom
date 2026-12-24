@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import type { SlackWebResult, SlackWebWorkspace } from '../services/slackWebDelivery';
+import type { SlackWebDnd, SlackWebResult, SlackWebWorkspace } from '../services/slackWebDelivery';
 import type { WebStatusProfile } from './webStatusPage';
 import { webStatusPage } from './webStatusPage';
 import { slackWebPresencePage } from './slackWebPresencePage';
@@ -17,6 +17,7 @@ interface SlackWebTestConfig {
   teamId: string;
   conversationId: string;
   profileDirectory: string;
+  dndLimitMinutes: 2;
 }
 
 interface SlackWebTransportConfig {
@@ -25,6 +26,7 @@ interface SlackWebTransportConfig {
   teamName?: string;
   userName?: string | null;
   partition?: string;
+  dndLimitMinutes?: 2;
 }
 
 /** Enable the live-test connection only in a local development build and the private prototype profile. */
@@ -43,7 +45,7 @@ export function getInternalSlackWebTestConfig(env: NodeJS.ProcessEnv, packaged: 
     profile.uid !== process.getuid?.() || (profile.mode & 0o077) !== 0) {
     throw new Error('The Slack web test profile must be private and owned by the current user');
   }
-  return { teamId, conversationId, profileDirectory };
+  return { teamId, conversationId, profileDirectory, dndLimitMinutes: 2 };
 }
 
 export interface SlackWebTestWindowOptions {
@@ -76,7 +78,7 @@ interface SlackWebTestWindow {
   };
 }
 
-type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean; stage?: string; conversationId?: string };
+type PageResult = { kind: string; profile?: WebStatusProfile; presence?: 'auto' | 'away'; enabled?: boolean; pauseEnd?: string; stage?: string; conversationId?: string };
 
 interface Dependencies {
   createWindow(options: SlackWebTestWindowOptions): SlackWebTestWindow;
@@ -113,6 +115,7 @@ function failed(kind: string): SlackWebResult<never> {
 export function createInternalSlackWebConnection(config: SlackWebTransportConfig, dependencies: Dependencies) {
   const { teamId } = config;
   let conversationId = config.conversationId;
+  let ownedPause: { label: string; expiresAt: number; scope: SlackWebDnd['scope'] } | undefined;
   const clientPath = `/client/${teamId}`;
   const selfPath = () => `${clientPath}/${conversationId}`;
   let loginWindow: SlackWebTestWindow | undefined;
@@ -193,8 +196,10 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
         return result.kind === 'ok' && result.profile ? verified(result.profile) : failed(result.kind);
       },
       async setProfile(profile, expected) {
-        const proposed = { ...profile, status_expiration: profile.status_expiration ?? 0 };
-        const previous = { ...expected, status_expiration: expected.status_expiration ?? 0 };
+        const proposed = {
+          status_text: profile.status_text, status_emoji: profile.status_emoji, status_expiration: profile.status_expiration ?? 0,
+        };
+        const previous = expected.status_expiration_preset ? expected : { ...expected, status_expiration: expected.status_expiration ?? 0 };
         const result = await run(webStatusPage, !proposed.status_text && !proposed.status_emoji
           ? { teamId, operation: 'clear', expected: previous }
           : { teamId, operation: 'set', profile: proposed, expected: previous });
@@ -207,21 +212,35 @@ export function createInternalSlackWebConnection(config: SlackWebTransportConfig
       async setDnd(action) {
         let result: PageResult;
         if (action.kind === 'disable') {
-          result = await run(slackWebDndPage, { teamId, operation: 'disable' });
+          // Keep manual and changed pauses intact, even after this workspace signs in again.
+          if (!ownedPause || ownedPause.expiresAt <= Date.now()) {
+            ownedPause = undefined;
+            return verified('skipped' as const);
+          }
+          if (action.scope && ownedPause.scope !== action.scope) return verified('skipped' as const);
+          result = await run(slackWebDndPage, { teamId, operation: 'disable', expectedPauseEnd: ownedPause.label });
+          if (result.kind === 'skipped' || (result.kind === 'ok' && result.enabled === false)) ownedPause = undefined;
         } else {
           if (!conversationId) {
             const ownConversation = await run(findSlackSelfConversation, { teamId });
             if (ownConversation.kind !== 'ok' || !ownConversation.conversationId) return failed(ownConversation.kind);
             conversationId = ownConversation.conversationId;
           }
-          result = await run(slackWebDndCommandPage, { teamId, conversationId,
-            // The explicitly scoped prototype still uses a short live-test pause.
-            minutes: config.partition ? action.minutes : Math.min(action.minutes, 2) }, true);
+          const minutes = Math.min(action.minutes, config.dndLimitMinutes ?? action.minutes);
+          const expiresAt = Date.now() + minutes * 60_000;
+          result = await run(slackWebDndCommandPage, { teamId, conversationId, minutes }, true);
+          // The command can clear the composer before the current menu reflects the pause.
+          // Read a fresh workspace window without sending the command again.
+          if (result.kind === 'unrecognized-ui' && result.stage === 'pause-unverified') {
+            result = await run(slackWebDndPage, { teamId, operation: 'read' });
+          }
+          if (result.kind === 'ok' && result.enabled) {
+            ownedPause = result.pauseEnd ? { label: result.pauseEnd, expiresAt, scope: action.scope } : undefined;
+          }
         }
-        // The command can clear the composer before the current menu reflects the pause.
-        // Read a fresh workspace window without sending the command again.
-        if (result.kind === 'unrecognized-ui' && result.stage === 'pause-unverified') {
-          result = await run(slackWebDndPage, { teamId, operation: 'read' });
+        if (result.kind === 'skipped') {
+          logger.info('[slack-web] Notification pause left unchanged', { action: action.kind, reason: result.stage });
+          return verified('skipped' as const);
         }
         if (result.kind !== 'ok') {
           logger.info('[slack-web] Internal notification pause not confirmed', {

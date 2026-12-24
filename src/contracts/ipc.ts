@@ -94,7 +94,7 @@ export interface WorkspaceConnectionSummary {
   state: 'connected' | 'unverified' | 'invalid' | 'auth-required';
   canReconnect?: boolean;
   refreshIssue?: 'temporary';
-  deliveryPaused?: boolean;
+  deliveryIssue?: 'paused' | 'unavailable';
 }
 
 export interface AutoLaunchStatusPayload {

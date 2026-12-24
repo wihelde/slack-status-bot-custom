@@ -7,6 +7,7 @@ export interface SlackStatusChange {
   expiration?: number;
   presence?: 'auto' | 'away';
   dndAction?: 'enable' | 'disable' | 'ignore';
+  dndScope?: 'meeting';
 }
 
 export class SlackStatusExecutor {
@@ -28,9 +29,9 @@ export class SlackStatusExecutor {
 
     let dndSuccess = true;
     if (change.dndAction === 'enable') {
-      dndSuccess = await this.slackService.enableDND();
+      dndSuccess = await this.slackService.enableDND(undefined, change.dndScope);
     } else if (change.dndAction === 'disable') {
-      dndSuccess = await this.slackService.disableDND();
+      dndSuccess = await this.slackService.disableDND(change.dndScope);
     }
 
     return profileSuccess && presenceSuccess && dndSuccess;
@@ -41,6 +42,6 @@ export class SlackStatusExecutor {
   }
 
   async setMeetingDnd(enabled: boolean): Promise<boolean> {
-    return enabled ? this.slackService.enableDND() : this.slackService.disableDND();
+    return enabled ? this.slackService.enableDND(undefined, 'meeting') : this.slackService.disableDND('meeting');
   }
 }

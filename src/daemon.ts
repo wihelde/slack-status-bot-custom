@@ -5,7 +5,7 @@ import type { HostTelemetry } from './main/telemetry';
 import type { EntryPoint, ActionCategory } from './main/telemetryEvents';
 import { actionCategory } from './main/telemetryEvents';
 import { SlackService, type Operation } from './services/slack';
-import { SlackStatusExecutor } from './services/slackStatusExecutor';
+import { SlackStatusExecutor, type SlackStatusChange } from './services/slackStatusExecutor';
 import type { SlackWebWorkspace } from './services/slackWebDelivery';
 import { StatusManager } from './services/statusManager';
 import { POLL_INTERVALS, CustomStatusConfig, getDefaultStatusConfiguration, getOfflineStatusConfiguration, DEFAULT_OVERRIDABLE_PATTERNS } from './config/statusConfig';
@@ -242,9 +242,13 @@ export class SlackStatusBotDaemon {
         if (state.userOwned || state.value === 'not working') return true;
         const sources = await this.getSourceStatuses();
         const winner = this.sourceArbitrationEngine.pickWinner(this.sourceOrder, sources);
-        const change = winner?.status.message ? {
-          emoji: winner.status.emoji || '', text: winner.status.message,
-          dndAction: this.meetingDnd && MEETING_SOURCE_NAMES.includes(winner.sourceName) ? 'enable' as const : 'ignore' as const,
+        const meetingActive = this.sourceArbitrationEngine.listActiveSources(MEETING_SOURCE_NAMES, sources).length > 0;
+        const winnerIsMeeting = winner && MEETING_SOURCE_NAMES.includes(winner.sourceName);
+        const dndAction = this.meetingDnd && meetingActive
+          ? winnerIsMeeting ? 'enable' : 'ignore'
+          : 'disable';
+        const change: SlackStatusChange = winner?.status.message ? {
+          emoji: winner.status.emoji || '', text: winner.status.message, dndAction, dndScope: 'meeting',
         } : this.statusManager.getCurrentDayStatusChange();
         await this.slackService.reconcileWebWorkspace(teamId, change);
         return !this.slackService.webWorkspaceIssue(teamId);
@@ -272,8 +276,8 @@ export class SlackStatusBotDaemon {
   async goOnline(entryPoint: EntryPoint = 'unknown'): Promise<boolean> {
     return this.runManualOperation('online', entryPoint, async () => {
       const success = await this.statusManager.goOnline();
-      // Reconsider sources observed before Online, even when the current track has not changed.
-      if (success) this.sourceArbitrationEngine.resetTrackingState(this.sourceRegistry.getSourceNames());
+      // Online releases the local manual status even when some workspaces did not receive it.
+      this.sourceArbitrationEngine.resetTrackingState(this.sourceRegistry.getSourceNames());
       return success;
     });
   }

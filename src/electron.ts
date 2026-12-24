@@ -382,7 +382,7 @@ const createDaemonInstance = (slackTokens: string[]): SlackStatusBotDaemon => {
     webWorkspaceConnections: webWorkspaces(),
     onWebWorkspaceIssueChanged: (teamId, issue) => {
       if (webTest) webTestNeedsSignIn = issue === 'reauthentication-required';
-      slackWebConnections?.setIssue(teamId, issue === 'reauthentication-required' ? 'auth-required' : issue ? 'paused' : undefined);
+      slackWebConnections?.setIssue(teamId, issue);
       snapshotBridge.emitAppSnapshotChanged('setup');
     },
     onWorkspaceReauthenticationRequired: teamId => {

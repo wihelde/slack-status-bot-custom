@@ -6,7 +6,8 @@ export interface SlackWebDndCommandRequest {
 }
 
 export type SlackWebDndCommandResult =
-  | { kind: 'ok'; enabled: true }
+  | { kind: 'ok'; enabled: true; pauseEnd: string }
+  | { kind: 'skipped'; stage: 'existing-draft' | 'existing-pause' }
   | { kind: 'reauthentication-required' | 'workspace-mismatch' }
   | { kind: 'unrecognized-ui'; stage: string };
 
@@ -51,8 +52,9 @@ export async function slackWebDndCommandPage({
   const composer = () => only(elements('[data-qa="texty_input"][contenteditable="true"][role="textbox"]'));
   const notificationItem = () => only(elements('button[role="menuitem"][data-qa="menu_item_button"]').filter(el =>
     /^Notifications(?:\s|$)/i.test(name(el)) || /^Notifications(?:\s|$)/i.test(text(el))));
-  const paused = () => elements('[role="menuitem"][data-qa="menu_item_button"]').some(el =>
-    /^Resume notifications[ \t]*\r?\n[ \t]*Paused until[ \t]+\S/i.test(text(el)));
+  const pauseEnd = () => elements('[role="menuitem"][data-qa="menu_item_button"]')
+    .map(el => /^Resume notifications[ \t]*\r?\n[ \t]*Paused until[ \t]+([^\r\n]+)$/i.exec(text(el))?.[1])
+    .find(value => value?.trim())?.trim();
   const hover = (el: HTMLElement) => {
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     if (typeof PointerEvent !== 'undefined') el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
@@ -61,13 +63,19 @@ export async function slackWebDndCommandPage({
   if (!editor) return failure('self-conversation');
   const user = profile();
   if (!user || !workspaceIsSelf()) return failure('self-conversation');
-  if (text(editor)) return failure('existing-draft');
+  if (text(editor)) return { kind: 'skipped', stage: 'existing-draft' };
 
   // Do not replace a pause that was already active before the meeting.
   if (!notificationItem()) user.click();
   const before = await wait(notificationItem);
-  if (!before || !/^Notifications\s+On$/i.test(text(before))) return failure('notifications-not-on');
-  if (!workspaceIsSelf() || composer() !== editor || text(editor)) return failure('composer-changed');
+  if (!before) return failure('notifications-not-on');
+  if (!/^Notifications\s+On$/i.test(text(before))) {
+    hover(before);
+    if (await wait(pauseEnd) && workspaceIsSelf()) return { kind: 'skipped', stage: 'existing-pause' };
+    return failure('notifications-not-on');
+  }
+  if (!workspaceIsSelf() || composer() !== editor) return failure('composer-changed');
+  if (text(editor)) return { kind: 'skipped', stage: 'existing-draft' };
   user.click();
 
   const prefix = '/dnd';
@@ -116,9 +124,9 @@ export async function slackWebDndCommandPage({
     const after = await wait(notificationItem);
     if (!after) return failure(plainEcho() ? 'submit-unverified' : 'pause-unverified');
     hover(after);
-    const confirmed = await wait(() => workspaceIsSelf() && paused() || undefined);
+    const confirmed = await wait(() => workspaceIsSelf() ? pauseEnd() : undefined);
     if (plainEcho()) return failure('submit-unverified');
-    return confirmed ? { kind: 'ok', enabled: true } : failure('pause-unverified');
+    return confirmed ? { kind: 'ok', enabled: true, pauseEnd: confirmed } : failure('pause-unverified');
   } finally {
     // Never delete a different draft, even if the workspace changed during automation.
     if (authored && unchanged()) {

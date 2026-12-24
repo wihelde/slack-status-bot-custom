@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.5.0] - Unreleased
+
+## Added
+
+- Connect a workspace through Slack web without installing a Slack app. See the [connection comparison and setup instructions](README.md#choose-a-connection-method).
+
+## Fixed
+
+- Retry a paused web workspace from Settings. The dashboard keeps the last confirmed status visible while it refreshes.
+- Existing Slack drafts and notification pauses no longer block Web status delivery. Reconnecting can release a verified meeting pause after the meeting ends.
+- After selecting Online, already-playing Spotify resumes in healthy API workspaces even if a Web workspace is paused.
+
 ## [2.4.3] - 2026-12-23
 
 ## Fixed

@@ -15,8 +15,8 @@ const empty: SlackProfile = { status_emoji: '', status_text: '', status_expirati
 const apiIdentity = { teamId: 'TAPI', teamName: 'API workspace', userName: 'API user' };
 const webIdentity = { teamId: 'TWEB', teamName: 'Web workspace', userName: 'Web user' };
 
-function mockApi() {
-  let profile = { ...empty };
+function mockApi(initial: SlackProfile = empty) {
+  let profile = { ...initial };
   const post = vi.fn(async (url: string, body: { profile?: SlackProfile }) => {
     if (url === '/users.profile.set' && body.profile) profile = body.profile;
     return { data: { ok: true } };
@@ -54,6 +54,58 @@ describe('Shared Status delivery through API and Slack web connections', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     fs.rmSync(configDir, { recursive: true, force: true });
+  });
+
+  it('resumes an unchanged Spotify track in a healthy API workspace after Online reaches it', async () => {
+    mockApi({ ...empty, status_emoji: STATUS_MESSAGES.OFF_EMOJI, status_text: 'Away' });
+    const web = mockWeb();
+    web.readProfile.mockResolvedValue({ kind: 'reauthentication-required' });
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: 'api-token', workspaceConnections: [apiIdentity],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    vi.spyOn(daemon, 'getSourceStatuses').mockResolvedValue(music('Already playing'));
+
+    await daemon.start();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await daemon.getSlackStatus()).text).toBe('Away');
+
+      const online = daemon.goOnline();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(await online).toBe(false);
+      expect(await daemon.getWorkspaceStatuses()).toEqual([
+        expect.objectContaining({ teamId: 'TAPI', profile: expect.objectContaining({ status_text: 'Already playing' }) }),
+        expect.objectContaining({ teamId: 'TWEB', connectionIssue: 'reauthentication-required' }),
+      ]);
+    } finally {
+      daemon.stop();
+    }
+  });
+
+  it('preserves a Slack expiry preset during automation and lets Online replace it', async () => {
+    const configStore = createAppConfigStore({ configDir });
+    const dayMessage = 'Day status';
+    const profile = { status_emoji: ':muscle:', status_text: dayMessage, status_expiration_preset: '1 hour' };
+    configStore.updateDaemonSettings({ statusConfiguration: {
+      customStatuses: [{ id: 'day', emoji: ':muscle:', message: dayMessage, days: [0, 1, 2, 3, 4, 5, 6],
+        enableDND: false, presence: 'auto', category: 'day_based' }],
+      offlineMessages: [], overridablePatterns: [],
+    } });
+    const web = mockWeb(profile);
+    const daemon = new SlackStatusBotDaemon({ configStore, configDir, slackTokens: [],
+      webWorkspaceConnections: [{ ...webIdentity, transport: web }] });
+    vi.spyOn(daemon, 'getSourceStatuses').mockResolvedValue(music('New song'));
+
+    await daemon.setSourceOrder(daemon.getSourceOrder());
+    expect(web.setProfile).not.toHaveBeenCalled();
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({ health: 'reachable', profile }));
+
+    const replacement = { status_emoji: ':muscle:', status_text: dayMessage, status_expiration: 0 };
+    expect(await daemon.goOnline()).toBe(true);
+    expect(web.setProfile).toHaveBeenCalledExactlyOnceWith(replacement, profile);
+    expect(await daemon.getWorkspaceStatuses()).toContainEqual(expect.objectContaining({ health: 'reachable', profile: replacement }));
   });
 
   it('resumes Spotify after the web workspace resets to a day status with a skin tone', async () => {
@@ -282,5 +334,55 @@ describe('Shared Status delivery through API and Slack web connections', () => {
       delivery: expect.objectContaining({ profile: 'delivered' }),
     }));
     expect(api.mock.calls.filter(([url]) => url === '/users.profile.set')).toHaveLength(1);
+  });
+
+  it('continues delivering after Slack skips DND because a draft or manual pause is protected', async () => {
+    const web = mockWeb();
+    web.setDnd.mockResolvedValue({ kind: 'ok', teamId: webIdentity.teamId, value: 'skipped' });
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: [], webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    const sources = vi.spyOn(daemon, 'getSourceStatuses').mockResolvedValue({
+      ...music('Music'), spotify: { enabled: true, isActive: false, name: 'Spotify' },
+      zoom: { enabled: true, isActive: true, name: 'Zoom', emoji: STATUS_MESSAGES.MEETING_EMOJI, message: 'Meeting' },
+    });
+
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
+    expect(web.setDnd).toHaveBeenCalledWith({ kind: 'enable', minutes: 1440, scope: 'meeting' });
+    expect(await daemon.getWorkspaceStatuses()).toEqual([expect.objectContaining({
+      health: 'reachable', delivery: expect.objectContaining({ profile: 'delivered', dnd: 'skipped' }),
+    })]);
+
+    sources.mockResolvedValue(music('Another song'));
+    await daemon.setSourceOrder(daemon.getSourceOrder());
+    expect(await daemon.getWorkspaceStatuses()).toEqual([expect.objectContaining({
+      health: 'reachable', profile: expect.objectContaining({ status_text: 'Another song' }),
+    })]);
+  });
+
+  it.each([true, false])('releases meeting DND after reauthentication during Spotify playback with the preference set to %s', async meetingDnd => {
+    const web = mockWeb();
+    const daemon = new SlackStatusBotDaemon({
+      configDir, slackTokens: [], webWorkspaceConnections: [{ ...webIdentity, transport: web }],
+    });
+    const sources = vi.spyOn(daemon, 'getSourceStatuses').mockResolvedValue({
+      ...music('Music'), spotify: { enabled: true, isActive: false, name: 'Spotify' },
+      zoom: { enabled: true, isActive: true, name: 'Zoom', emoji: STATUS_MESSAGES.MEETING_EMOJI, message: 'Meeting' },
+    });
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
+    expect(web.setDnd).toHaveBeenLastCalledWith({ kind: 'enable', minutes: 1440, scope: 'meeting' });
+
+    web.readProfile.mockResolvedValueOnce({ kind: 'reauthentication-required' });
+    expect(await daemon.getWorkspaceStatuses()).toEqual([expect.objectContaining({
+      connectionIssue: 'reauthentication-required',
+    })]);
+    sources.mockResolvedValue(music('Music after meeting'));
+    daemon.setMeetingDnd(meetingDnd);
+
+    expect(await daemon.resumeWebWorkspace('TWEB')).toBe(true);
+    expect(web.setDnd).toHaveBeenLastCalledWith({ kind: 'disable', scope: 'meeting' });
+    expect(await daemon.getWorkspaceStatuses()).toEqual([expect.objectContaining({
+      health: 'reachable', profile: expect.objectContaining({ status_text: 'Music after meeting' }),
+    })]);
   });
 });

@@ -4,7 +4,7 @@ import { createInternalSlackWebConnection, getInternalSlackWebTestConfig, type S
 
 const identity = { teamId: 'TBLOGGER', conversationId: 'DSELF' };
 const profile = { status_text: 'On holiday', status_emoji: ':palm_tree:', status_expiration: 1840831200 };
-const connectionOptions = { ...identity, profileDirectory: '/private/tmp/ssb-web-prototype-profile' };
+const connectionOptions = { ...identity, profileDirectory: '/private/tmp/ssb-web-prototype-profile', dndLimitMinutes: 2 as const };
 
 function browser(finalUrl: string, result: unknown) {
   const events = new EventEmitter();
@@ -122,6 +122,31 @@ it('finds the own DM before requesting the normal duration for a configured web 
   expect(command.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledExactlyOnceWith(1001, [{
     code: expect.stringContaining('{"teamId":"TBLOGGER","conversationId":"DSELF","minutes":1440}'),
   }]);
+});
+
+it('keeps a manual pause intact and only tries to release a pause verified after a bot command', async () => {
+  const manual = browser('https://app.slack.com/client/TBLOGGER/DSELF', { kind: 'skipped', stage: 'existing-pause' });
+  const command = browser('https://app.slack.com/client/TBLOGGER/DSELF', { kind: 'ok', enabled: true, pauseEnd: '4:09 PM' });
+  const release = browser('https://app.slack.com/client/TBLOGGER/CCHANNEL', { kind: 'ok', enabled: false });
+  const createWindow = vi.fn().mockReturnValueOnce(manual.window).mockReturnValueOnce(command.window).mockReturnValueOnce(release.window);
+  const connection = createInternalSlackWebConnection(connectionOptions, { createWindow });
+  const dnd = connection.workspace.transport.setDnd;
+  const skipped = { kind: 'ok', teamId: identity.teamId, value: 'skipped' };
+
+  expect(await dnd({ kind: 'disable' })).toEqual(skipped);
+  expect(await dnd({ kind: 'enable', minutes: 2 })).toEqual(skipped);
+  expect(await dnd({ kind: 'disable' })).toEqual(skipped);
+  expect(createWindow).toHaveBeenCalledOnce();
+
+  expect(await dnd({ kind: 'enable', minutes: 2 })).toMatchObject({ kind: 'ok' });
+  connection.resetSelfConversation();
+  expect(await dnd({ kind: 'disable', scope: 'meeting' })).toEqual(skipped);
+  expect(await dnd({ kind: 'disable' })).toEqual({ kind: 'ok', teamId: identity.teamId, value: undefined });
+  expect(release.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledWith(1001, [{
+    code: expect.stringContaining('{"teamId":"TBLOGGER","operation":"disable","expectedPauseEnd":"4:09 PM"}'),
+  }]);
+  expect(await dnd({ kind: 'disable' })).toEqual(skipped);
+  expect(createWindow).toHaveBeenCalledTimes(3);
 });
 
 it('opens the Slack login explicitly and returns control when the operator closes it', async () => {
