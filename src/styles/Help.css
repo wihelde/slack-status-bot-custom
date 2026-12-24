@@ -1,0 +1,117 @@
+.help-page {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 24px;
+  color: var(--ink);
+}
+
+:where(.help-page) .help-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-bottom: 24px;
+}
+
+:where(.help-page) .help-header h1 {
+  color: var(--heading);
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+:where(.help-page) .help-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+:where(.help-page) .help-markdown {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+:where(.help-page) :is(.help-markdown > *, .help-release > h2) {
+  margin-bottom: 12px;
+}
+
+:where(.help-page) :is(.help-markdown h2, .help-release > h2) {
+  color: var(--heading);
+  font-weight: 600;
+  font-size: 1.25rem;
+  margin-top: 28px;
+}
+
+:where(.help-page) .help-markdown :is(h3, h4, h5, h6) {
+  color: var(--heading);
+  font-weight: 600;
+  font-size: 1rem;
+  margin-top: 18px;
+}
+
+:where(.help-page) :is(.help-markdown [id], .help-release > h2) {
+  scroll-margin-top: calc(var(--page-top, 92px) + 10px);
+}
+
+:where(.help-page) :is(.help-markdown > :first-child, .help-release:first-child > h2) {
+  margin-top: 0;
+}
+
+:where(.help-page) .help-installed {
+  display: inline-block;
+  margin-inline-start: 10px;
+  color: var(--link);
+  font-size: 0.875rem;
+}
+
+:where(.help-page) .help-markdown :is(ul, ol) {
+  padding-inline-start: 22px;
+}
+
+:where(.help-page) .help-markdown li + li {
+  margin-top: 4px;
+}
+
+:where(.help-page) .help-markdown a {
+  color: var(--link);
+  text-underline-offset: 2px;
+}
+
+:where(.help-page) :is(.help-markdown a, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 3px;
+}
+
+:where(.help-page) .help-markdown :is(pre, :not(pre) > code) {
+  background: var(--surface-muted);
+  border-radius: 6px;
+}
+
+:where(.help-page) .help-markdown :not(pre) > code {
+  padding: 2px 4px;
+}
+
+:where(.help-page) .help-markdown pre {
+  padding: 12px;
+  overflow-x: auto;
+}
+
+:where(.help-page) .help-markdown img {
+  max-width: 100%;
+  height: auto;
+}
+
+:where(.help-page) .help-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+:where(.help-page) .help-markdown :is(th, td) {
+  padding: 8px;
+  border: 1px solid var(--border);
+  vertical-align: top;
+}
+
+:where(.help-page) .help-markdown th {
+  background: var(--surface-muted);
+}

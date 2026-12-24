@@ -13,7 +13,7 @@ describe('windowLifecycle', () => {
       focus: vi.fn(),
       hide: vi.fn(),
       loadURL: vi.fn(),
-      on: vi.fn(),
+      on: vi.fn<(event: string, callback: (...args: unknown[]) => unknown) => void>(),
       once: vi.fn(),
       webContents,
     };
@@ -21,10 +21,12 @@ describe('windowLifecycle', () => {
       return windowInstance;
     });
 
+    const shell = { openExternal: vi.fn() };
+    const dock = { show: vi.fn().mockResolvedValue(undefined), hide: vi.fn() };
     const lifecycle = createWindowLifecycle({
-      app: {},
+      app: { dock },
       BrowserWindow,
-      shell: { openExternal: vi.fn() },
+      shell,
       isDev: false,
       preloadPath: '/runtime/dist/preload.js',
       getStartUrl: () => 'file:///runtime/build/index.html',
@@ -32,7 +34,12 @@ describe('windowLifecycle', () => {
       onClosed: vi.fn(),
     });
 
-    return { lifecycle, BrowserWindow, windowInstance };
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const [name, callback] of windowInstance.on.mock.calls) {
+        if (name === event) callback(...args);
+      }
+    };
+    return { lifecycle, BrowserWindow, windowInstance, shell, dock, emit };
   }
 
   it('creates the renderer window with a preload-compatible security configuration', () => {
@@ -60,5 +67,48 @@ describe('windowLifecycle', () => {
     lifecycle.createWindow({ showOnReady: false });
 
     expect(windowInstance.once).not.toHaveBeenCalledWith('ready-to-show', expect.any(Function));
+  });
+
+  it('opens documentation links through the system and denies renderer popups', () => {
+    const { lifecycle, windowInstance, shell } = createHarness();
+    lifecycle.createWindow();
+    const [open] = windowInstance.webContents.setWindowOpenHandler.mock.calls[0];
+    const links = ['https://example.com/guide', 'http://example.com/guide', 'mailto:support@example.com'];
+
+    for (const url of [...links, 'file:///local', 'javascript:void(0)']) {
+      expect(open({ url })).toEqual({ action: 'deny' });
+    }
+    expect(shell.openExternal.mock.calls).toEqual(links.map(url => [url]));
+  });
+
+  it('only removes the macOS Dock icon when closing the window to the menu bar', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const { lifecycle, windowInstance, dock, emit } = createHarness();
+      windowInstance.hide.mockImplementation(() => emit('hide'));
+      lifecycle.createWindow();
+      await lifecycle.showWindow();
+
+      emit('blur');
+      emit('hide');
+      const minimize = { preventDefault: vi.fn() };
+      emit('minimize', minimize);
+      expect(minimize.preventDefault).not.toHaveBeenCalled();
+      expect(windowInstance.hide).not.toHaveBeenCalled();
+      expect(dock.hide).not.toHaveBeenCalled();
+
+      const close = { preventDefault: vi.fn() };
+      emit('close', close);
+      expect(close.preventDefault).toHaveBeenCalledOnce();
+      expect(windowInstance.hide).toHaveBeenCalledOnce();
+      expect(dock.hide).toHaveBeenCalledOnce();
+
+      await lifecycle.showWindow();
+      expect(dock.show).toHaveBeenCalledTimes(2);
+      expect(windowInstance.show).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
   });
 });

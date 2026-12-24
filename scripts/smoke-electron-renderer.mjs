@@ -141,6 +141,7 @@ try {
   assertEqual(smokeResult?.settingsRoundTrip, true, 'settings should round-trip through preload and host IPC');
   assertEqual(JSON.parse(fs.readFileSync(path.join(userDataDir, 'config.json'), 'utf8')).logLevel, 'WARN',
     'host IPC should persist settings in the isolated profile');
+  await checkOfflineHelp(client, smokeResult.appVersion);
 
   const persisted = JSON.parse(fs.readFileSync(path.join(userDataDir, 'config.json'), 'utf8'));
   assertEqual(smokeResult.telemetry?.enabled, realIngestion, 'collection should follow the isolated test preference');
@@ -212,7 +213,64 @@ try {
   fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
 
-if (!process.exitCode) console.log('[smoke] Electron renderer, IPC and persisted settings passed.');
+if (!process.exitCode) console.log('[smoke] Electron renderer, offline Help, IPC and persisted settings passed.');
+
+async function checkOfflineHelp(client, installedVersion) {
+  await client.send('Network.enable');
+  await client.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*'] });
+  try {
+    const evaluation = await client.send('Runtime.evaluate', {
+      expression: `(${inspectHelp})(${JSON.stringify(installedVersion.split('+', 1)[0])})`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (evaluation.exceptionDetails) {
+      throw new Error(evaluation.exceptionDetails.exception?.description || 'Offline Help evaluation failed');
+    }
+    assertEqual(evaluation.result?.value, true, 'Guide, installed release notes and internal navigation should work offline');
+  } finally {
+    await client.send('Network.setBlockedURLs', { urls: [] });
+    await client.send('Network.disable');
+  }
+}
+
+async function inspectHelp(installedVersion) {
+  const waitFor = async (find, description) => {
+    const deadline = Date.now() + 2000;
+    do {
+      const element = find();
+      if (element) return element;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    throw new Error(`Offline Help did not render ${description}`);
+  };
+  const button = name => [...document.querySelectorAll('button')].find(item => item.textContent.trim() === name);
+  const compareHeading = () => document.querySelector('[data-help-content="guide"] #choose-a-connection-method');
+
+  (await waitFor(() => button('Help'), 'the Help button')).click();
+  await waitFor(compareHeading, 'the workspace connection guide');
+  (await waitFor(() => button("What's new"), 'the release notes button')).click();
+
+  const release = await waitFor(() => document.querySelector('[data-help-content="releases"] article'),
+    'the release notes');
+  if (release.getAttribute('aria-current') !== 'true' || !release.querySelector('h2, h3')?.textContent.includes(installedVersion)) {
+    throw new Error('Offline Help did not highlight the installed release first');
+  }
+
+  const link = await waitFor(() => document.querySelector(
+    '[data-help-content="releases"] a[data-help-view="guide"][href="#choose-a-connection-method"]'),
+  'the connection comparison link');
+  const currentUrl = location.href;
+  link.click();
+  const heading = await waitFor(() => {
+    const target = compareHeading();
+    return target && document.activeElement === target ? target : null;
+  }, 'the focused comparison heading after navigating from the changelog');
+  const main = heading.closest('main');
+  const { top, bottom } = main.getBoundingClientRect();
+  const headingTop = heading.getBoundingClientRect().top;
+  return location.href === currentUrl && main.scrollTop > 0 && headingTop >= top && headingTop < bottom;
+}
 
 function collectOutput(stream, sink) {
   stream.setEncoding('utf-8');

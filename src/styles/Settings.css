@@ -26,33 +26,6 @@
   gap: 6px;
 }
 
-:where(.settings) .tab-btn {
-  padding: 9px 13px;
-  background-color: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-:where(.settings) .tab-btn:hover {
-  background-color: var(--accent-soft);
-  color: var(--accent-soft-ink);
-}
-
-:where(.settings) .tab-btn.active {
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
-  border-color: var(--accent-fill);
-}
-
-:where(.settings) .tab-btn:focus-visible {
-  outline: 2px solid var(--accent-fill);
-  outline-offset: 2px;
-}
-
 :where(.settings) .settings-card {
   background: var(--surface);
   border-radius: 16px;

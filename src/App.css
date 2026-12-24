@@ -102,7 +102,7 @@
 .navbar-menu {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
 }
 
@@ -111,7 +111,7 @@
   box-sizing: border-box;
   position: absolute;
   inset: 0 auto 0 0;
-  width: calc((100% - 4px) / 2);
+  width: calc((100% - 8px) / 3);
   border-radius: 10px;
   border: 1px solid light-dark(rgb(255 255 255 / 84%), rgb(221 252 254 / 22%));
   background: light-dark(rgb(240 253 254 / 66%), rgb(157 231 235 / 21%));
@@ -123,8 +123,12 @@
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.navbar-menu:has(.nav-button:last-child.active)::before {
+.navbar-menu:has(.nav-button:nth-child(2).active)::before {
   transform: translateX(calc(100% + 4px));
+}
+
+.navbar-menu:has(.nav-button:nth-child(3).active)::before {
+  transform: translateX(calc(200% + 8px));
 }
 
 .nav-button {
@@ -161,9 +165,10 @@
 }
 
 .main-content {
+  --page-top: 92px;
   flex: 1;
   min-height: 0;
-  padding: 92px 24px 24px;
+  padding: var(--page-top) 24px 24px;
   overflow-y: auto;
 }
 
@@ -185,7 +190,8 @@
   }
 
   .main-content {
-    padding: 132px 0 20px;
+    --page-top: 132px;
+    padding: var(--page-top) 0 20px;
   }
 }
 
