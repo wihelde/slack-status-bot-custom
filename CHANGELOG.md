@@ -9,18 +9,13 @@
 
 ## Fixed
 
+- selecting Online now updates Slack from already-active music and meeting sources without waiting for a track change or a new meeting
 - Retry a paused web workspace from Settings. The dashboard keeps the last confirmed status visible while it refreshes.
 - Existing Slack drafts and notification pauses no longer block Web status delivery. Reconnecting can release a verified meeting pause after the meeting ends.
 - After selecting Online, already-playing Spotify resumes in healthy API workspaces even if a Web workspace is paused.
 - Holiday rejects dates in the past and asks you to choose today or a later date before changing your Slack status.
 - Slack web now verifies that Holiday sets your presence to Away and retries if the change did not take effect.
 - On macOS, the Dock icon stays visible when you switch apps or minimize the window. Closing the window hides the icon while the bot keeps running in the menu bar.
-
-## [2.4.3] - 2026-12-23
-
-## Fixed
-
-- selecting Online now updates Slack from already-active music and meeting sources without waiting for a track change or a new meeting
 
 ## [2.4.2] - 2026-12-19
 
