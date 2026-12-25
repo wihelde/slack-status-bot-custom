@@ -50,6 +50,9 @@ create_release:
   image: registry.gitlab.com/gitlab-org/release-cli:latest
   tags:
     - home-linux
+  variables:
+    # The release links to a tagged DMG, so it needs no checkout or LFS downloads.
+    GIT_STRATEGY: empty
   script:
     - export VERSION=${CI_COMMIT_TAG#v}
     # Create release with asset links in JSON format
